@@ -44,12 +44,10 @@
                     </a>
                 </div>
                 <div class="flex items-center space-x-4">
-                    <a href="/" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if request.path == '/' %}bg-gray-100{% endif %}">Dashboard</a>
-                    <a href="/tweets" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if '/tweets' in request.path %}bg-gray-100{% endif %}">Tweets</a>
+                    <a href="/" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if request.path == '/' or '/chat' in request.path %}bg-gray-100{% endif %}">Chat</a>
                     <a href="/summaries" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if '/summaries' in request.path %}bg-gray-100{% endif %}">Summaries</a>
-                    <a href="/chat" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if '/chat' in request.path %}bg-gray-100{% endif %}">Chat</a>
-                    <a href="/search" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if '/search' in request.path %}bg-gray-100{% endif %}">Search</a>
-                    <a href="/sync" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if '/sync' in request.path %}bg-gray-100{% endif %}">Sync</a>
+                    <a href="/tweets" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if '/tweets' in request.path %}bg-gray-100{% endif %}">Tweets</a>
+                    <a href="/dashboard" class="text-gray-600 hover:text-gray-900 px-3 py-2 rounded-md text-sm font-medium {% if '/dashboard' in request.path %}bg-gray-100{% endif %}">Dashboard</a>
                 </div>
             </div>
         </div>

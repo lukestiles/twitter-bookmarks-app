@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 from datetime import date, datetime, timedelta
-from flask import Flask, render_template, request, jsonify, session
+from flask import Flask, render_template, request, jsonify, session, redirect
 from dotenv import load_dotenv
 
 # Add src to path
@@ -257,13 +257,25 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
 
 @app.route("/")
 def index():
-    """Home page with dashboard."""
+    """Home page — Chat interface."""
+    return render_template("chat.html")
+
+
+@app.route("/chat")
+def chat_redirect():
+    """Redirect /chat to / for backward compatibility."""
+    return redirect("/")
+
+
+@app.route("/dashboard")
+def dashboard():
+    """Dashboard with stats and sync controls."""
     tweet_count = db.get_tweet_count()
     folders = db.get_folders()
     recent_summaries = db.get_daily_summaries(limit=5)
     recent_tweets = db.get_tweets(limit=10)
 
-    return render_template("index.html",
+    return render_template("dashboard.html",
                            tweet_count=tweet_count,
                            folders=folders,
                            recent_summaries=recent_summaries,
@@ -326,28 +338,6 @@ def summaries():
                            current_folder=folder)
 
 
-@app.route("/chat")
-def chat_page():
-    """Chat interface page."""
-    return render_template("chat.html")
-
-
-@app.route("/search")
-def search():
-    """Search tweets."""
-    query = request.args.get("q", "")
-    results = []
-
-    if query:
-        results = db.search_tweets(query, limit=50)
-
-    return render_template("search.html", query=query, results=results)
-
-
-@app.route("/sync")
-def sync_page():
-    """Sync & Import page."""
-    return render_template("sync.html")
 
 
 # ============ API Routes ============
