@@ -275,11 +275,15 @@ def dashboard():
     recent_summaries = db.get_daily_summaries(limit=5)
     recent_tweets = db.get_tweets(limit=10)
 
+    browser_data_dir = os.getenv("BROWSER_DATA_DIR", "./browser_data")
+    has_session = os.path.exists(os.path.join(browser_data_dir, "Default", "Cookies"))
+
     return render_template("dashboard.html",
                            tweet_count=tweet_count,
                            folders=folders,
                            recent_summaries=recent_summaries,
-                           recent_tweets=recent_tweets)
+                           recent_tweets=recent_tweets,
+                           has_session=has_session)
 
 
 @app.route("/tweets")
