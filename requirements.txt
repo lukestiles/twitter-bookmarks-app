@@ -1,0 +1,16 @@
+# Web framework
+flask==3.0.0
+gunicorn==21.2.0
+
+# Browser automation
+playwright==1.57.0
+
+# Database
+sqlalchemy>=2.0.40
+
+# AI/LLM
+openai
+
+# Utilities
+python-dotenv==1.0.0
+apscheduler==3.10.4

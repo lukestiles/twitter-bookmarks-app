@@ -1,0 +1,516 @@
+"""
+Flask web application for browsing tweets and summaries,
+with a chat interface for querying and brainstorming.
+"""
+
+import os
+import sys
+import logging
+import threading
+import time
+from datetime import date, datetime, timedelta
+from flask import Flask, render_template, request, jsonify, session
+from dotenv import load_dotenv
+
+# Add src to path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
+
+from database import Database
+from summarizer import ChatAssistant, BatchSummarizer, TweetSummarizer
+
+load_dotenv()
+
+app = Flask(__name__)
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret-key-change-in-production")
+
+# Initialize database
+db_path = os.getenv("DATABASE_PATH", "./data/bookmarks.db")
+db = Database(db_path)
+
+# Chat assistant instance (per-request, with session history)
+chat_assistants = {}
+
+
+def get_chat_assistant(session_id: str) -> ChatAssistant:
+    """Get or create chat assistant for session."""
+    if session_id not in chat_assistants:
+        chat_assistants[session_id] = ChatAssistant()
+    return chat_assistants[session_id]
+
+
+# ============ Sync State ============
+
+MAX_LOG_LINES = 200
+
+sync_state = {
+    "running": False,
+    "phase": None,
+    "status": "idle",
+    "message": "",
+    "progress": None,
+    "error": None,
+    "log": [],
+    "result": None,
+    "cancel_requested": False,
+}
+
+
+class SyncLogHandler(logging.Handler):
+    """Captures log records into sync_state['log']."""
+
+    def emit(self, record):
+        msg = self.format(record)
+        sync_state["log"].append(msg)
+        if len(sync_state["log"]) > MAX_LOG_LINES:
+            sync_state["log"] = sync_state["log"][-MAX_LOG_LINES:]
+        sync_state["message"] = msg
+
+
+def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
+    """Background sync runner. Updates sync_state as it progresses."""
+    from scraper import TwitterBookmarksScraper
+    from sync import scrape_bookmarks
+
+    # Set up log capture
+    handler = SyncLogHandler()
+    handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+    root_logger = logging.getLogger()
+    root_logger.addHandler(handler)
+
+    sync_state.update({
+        "running": True,
+        "phase": None,
+        "status": "idle",
+        "message": "Starting sync...",
+        "progress": None,
+        "error": None,
+        "log": [],
+        "result": None,
+        "cancel_requested": False,
+    })
+
+    new_tweets = 0
+    new_summaries = 0
+
+    try:
+        # --- Scrape phase ---
+        if do_scrape:
+            sync_state.update({"phase": "scrape", "status": "scraping", "message": "Scraping bookmarks..."})
+
+            try:
+                new_tweets = scrape_bookmarks(db, headless=headless)
+                sync_state["message"] = f"Scrape complete: {new_tweets} new tweets"
+            except Exception as e:
+                sync_state.update({"status": "error", "error": f"Scrape failed: {e}", "message": f"Scrape failed: {e}"})
+                return
+
+            if sync_state["cancel_requested"]:
+                sync_state.update({"status": "error", "error": "Cancelled by user", "message": "Cancelled by user"})
+                return
+
+        # --- Summarize phase ---
+        if do_summarize:
+            sync_state.update({"phase": "summarize", "status": "submitting_batch", "message": "Preparing batch summarization..."})
+
+            try:
+                batch_summarizer = BatchSummarizer()
+
+                # Collect requests (same logic as sync.generate_summaries_batch)
+                unsummarized_dates = db.get_unsummarized_dates()
+                today = date.today()
+                recent_dates = [today - timedelta(days=i) for i in range(7)]
+                dates_to_process = sorted(set(unsummarized_dates) | set(recent_dates), reverse=True)
+
+                request_items = []
+                request_metadata = {}
+
+                for target_date in dates_to_process:
+                    tweets = db.get_tweets_by_date(target_date)
+                    if not tweets:
+                        continue
+                    if not db.needs_resummarize(target_date):
+                        continue
+
+                    date_str = target_date.strftime("%B %d, %Y")
+                    date_iso = target_date.isoformat()
+
+                    daily_id = f"daily__{date_iso}"
+                    request_items.append({
+                        "custom_id": daily_id,
+                        "tweets": tweets,
+                        "context": f"These are tweets bookmarked on {date_str}.",
+                    })
+                    request_metadata[daily_id] = {
+                        "type": "daily", "date": target_date,
+                        "folder": None, "tweet_count": len(tweets),
+                    }
+
+                    folders = set(t["folder"] for t in tweets)
+                    for folder in folders:
+                        folder_tweets = [t for t in tweets if t["folder"] == folder]
+                        if not folder_tweets:
+                            continue
+                        folder_id = f"folder__{folder}__{date_iso}"
+                        request_items.append({
+                            "custom_id": folder_id,
+                            "tweets": folder_tweets,
+                            "context": f"These are tweets from the '{folder}' folder, bookmarked on {date_str}.",
+                        })
+                        request_metadata[folder_id] = {
+                            "type": "folder", "date": target_date,
+                            "folder": folder, "tweet_count": len(folder_tweets),
+                        }
+
+                if not request_items:
+                    sync_state["message"] = "No dates need summarization"
+                else:
+                    # Submit batch
+                    sync_state["message"] = f"Submitting batch with {len(request_items)} requests..."
+                    batch_requests = batch_summarizer.build_batch_requests(request_items)
+                    batch_id = batch_summarizer.submit_batch(batch_requests)
+
+                    # Poll batch
+                    sync_state.update({"status": "polling_batch", "message": f"Polling batch {batch_id}..."})
+                    elapsed = 0
+                    poll_interval = 30
+                    max_wait = 3600
+
+                    while elapsed < max_wait:
+                        if sync_state["cancel_requested"]:
+                            sync_state.update({"status": "error", "error": "Cancelled by user", "message": "Cancelled by user"})
+                            return
+
+                        batch = batch_summarizer.client.batches.retrieve(batch_id)
+                        status = batch.status
+                        completed = batch.request_counts.completed if batch.request_counts else 0
+                        total = batch.request_counts.total if batch.request_counts else 0
+                        sync_state["progress"] = f"{completed}/{total}"
+                        sync_state["message"] = f"Batch {status}: {completed}/{total} completed"
+
+                        if status == "completed":
+                            break
+                        if status in ("failed", "expired", "cancelled"):
+                            sync_state.update({
+                                "status": "error",
+                                "error": f"Batch {status}",
+                                "message": f"Batch {status}",
+                            })
+                            return
+
+                        time.sleep(poll_interval)
+                        elapsed += poll_interval
+                    else:
+                        sync_state.update({
+                            "status": "error",
+                            "error": f"Batch timed out after {max_wait}s",
+                            "message": f"Batch timed out after {max_wait}s",
+                        })
+                        return
+
+                    # Process results
+                    sync_state.update({"status": "processing_results", "message": "Processing batch results..."})
+                    results = batch_summarizer.download_results(batch)
+
+                    for custom_id, parsed in results.items():
+                        meta = request_metadata.get(custom_id)
+                        if not meta:
+                            continue
+                        if meta["type"] == "daily":
+                            db.save_daily_summary(
+                                summary_date=meta["date"],
+                                summary=parsed["summary"],
+                                tweet_count=meta["tweet_count"],
+                                key_themes=parsed["themes"],
+                            )
+                            new_summaries += 1
+                        elif meta["type"] == "folder":
+                            db.save_folder_summary(
+                                folder=meta["folder"],
+                                summary_date=meta["date"],
+                                summary=parsed["summary"],
+                                tweet_count=meta["tweet_count"],
+                                key_topics=parsed["themes"],
+                            )
+
+                    sync_state["message"] = f"Created {new_summaries} summaries from batch"
+
+            except Exception as e:
+                sync_state.update({"status": "error", "error": f"Summarization failed: {e}", "message": f"Summarization failed: {e}"})
+                return
+
+        # Done
+        sync_state.update({
+            "status": "done",
+            "message": "Sync completed successfully!",
+            "result": {"new_tweets": new_tweets, "new_summaries": new_summaries},
+        })
+
+    except Exception as e:
+        sync_state.update({"status": "error", "error": str(e), "message": f"Unexpected error: {e}"})
+
+    finally:
+        sync_state["running"] = False
+        root_logger.removeHandler(handler)
+
+
+# ============ Page Routes ============
+
+@app.route("/")
+def index():
+    """Home page with dashboard."""
+    tweet_count = db.get_tweet_count()
+    folders = db.get_folders()
+    recent_summaries = db.get_daily_summaries(limit=5)
+    recent_tweets = db.get_tweets(limit=10)
+
+    return render_template("index.html",
+                           tweet_count=tweet_count,
+                           folders=folders,
+                           recent_summaries=recent_summaries,
+                           recent_tweets=recent_tweets)
+
+
+@app.route("/tweets")
+def tweets():
+    """Browse all tweets with filters."""
+    folder = request.args.get("folder")
+    date_str = request.args.get("date")
+    page = int(request.args.get("page", 1))
+    per_page = 20
+
+    target_date = None
+    if date_str:
+        try:
+            target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        except:
+            pass
+
+    tweets = db.get_tweets(
+        folder=folder,
+        start_date=target_date,
+        end_date=target_date,
+        limit=per_page,
+        offset=(page - 1) * per_page
+    )
+
+    folders = db.get_folders()
+    dates = db.get_dates_with_tweets()
+
+    return render_template("tweets.html",
+                           tweets=tweets,
+                           folders=folders,
+                           dates=dates,
+                           current_folder=folder,
+                           current_date=date_str,
+                           page=page)
+
+
+@app.route("/summaries")
+def summaries():
+    """View daily and folder summaries."""
+    folder = request.args.get("folder")
+
+    daily_summaries = db.get_daily_summaries(limit=30)
+
+    if folder:
+        folder_summaries = db.get_folder_summaries(folder=folder, limit=30)
+    else:
+        folder_summaries = db.get_folder_summaries(limit=30)
+
+    folders = db.get_folders()
+
+    return render_template("summaries.html",
+                           daily_summaries=daily_summaries,
+                           folder_summaries=folder_summaries,
+                           folders=folders,
+                           current_folder=folder)
+
+
+@app.route("/chat")
+def chat_page():
+    """Chat interface page."""
+    return render_template("chat.html")
+
+
+@app.route("/search")
+def search():
+    """Search tweets."""
+    query = request.args.get("q", "")
+    results = []
+
+    if query:
+        results = db.search_tweets(query, limit=50)
+
+    return render_template("search.html", query=query, results=results)
+
+
+@app.route("/sync")
+def sync_page():
+    """Sync & Import page."""
+    return render_template("sync.html")
+
+
+# ============ API Routes ============
+
+@app.route("/api/tweets")
+def api_tweets():
+    """API endpoint for tweets."""
+    folder = request.args.get("folder")
+    date_str = request.args.get("date")
+    limit = int(request.args.get("limit", 50))
+    offset = int(request.args.get("offset", 0))
+
+    target_date = None
+    if date_str:
+        try:
+            target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
+        except:
+            pass
+
+    tweets = db.get_tweets(
+        folder=folder,
+        start_date=target_date,
+        end_date=target_date,
+        limit=limit,
+        offset=offset
+    )
+
+    return jsonify({"tweets": tweets})
+
+
+@app.route("/api/search")
+def api_search():
+    """API endpoint for search."""
+    query = request.args.get("q", "")
+    limit = int(request.args.get("limit", 50))
+
+    if not query:
+        return jsonify({"error": "Query required"}), 400
+
+    results = db.search_tweets(query, limit=limit)
+    return jsonify({"results": results})
+
+
+@app.route("/api/summaries/daily")
+def api_daily_summaries():
+    """API endpoint for daily summaries."""
+    limit = int(request.args.get("limit", 30))
+    summaries = db.get_daily_summaries(limit=limit)
+    return jsonify({"summaries": summaries})
+
+
+@app.route("/api/summaries/folder")
+def api_folder_summaries():
+    """API endpoint for folder summaries."""
+    folder = request.args.get("folder")
+    limit = int(request.args.get("limit", 30))
+    summaries = db.get_folder_summaries(folder=folder, limit=limit)
+    return jsonify({"summaries": summaries})
+
+
+@app.route("/api/chat", methods=["POST"])
+def api_chat():
+    """Chat API endpoint."""
+    data = request.json
+    message = data.get("message", "")
+
+    if not message:
+        return jsonify({"error": "Message required"}), 400
+
+    # Get or create session ID
+    if "chat_session" not in session:
+        import uuid
+        session["chat_session"] = str(uuid.uuid4())
+
+    session_id = session["chat_session"]
+    assistant = get_chat_assistant(session_id)
+
+    # Get context from recent tweets and summaries
+    tweets_context = db.get_context_for_chat(limit=50)
+    summaries = db.get_daily_summaries(limit=5)
+    summaries_context = "\n\n".join([
+        f"{s['summary_date']}: {s['summary']}" for s in summaries
+    ])
+
+    try:
+        response = assistant.chat(message, tweets_context, summaries_context)
+        return jsonify({"response": response})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/chat/reset", methods=["POST"])
+def api_chat_reset():
+    """Reset chat conversation."""
+    if "chat_session" in session:
+        session_id = session["chat_session"]
+        if session_id in chat_assistants:
+            chat_assistants[session_id].reset_conversation()
+
+    return jsonify({"status": "ok"})
+
+
+@app.route("/api/stats")
+def api_stats():
+    """Get database statistics."""
+    return jsonify({
+        "tweet_count": db.get_tweet_count(),
+        "folder_count": len(db.get_folders()),
+        "folders": db.get_folders(),
+        "dates_count": len(db.get_dates_with_tweets())
+    })
+
+
+# ============ Sync API Routes ============
+
+@app.route("/api/sync/start", methods=["POST"])
+def api_sync_start():
+    """Start a sync job in the background."""
+    if sync_state["running"]:
+        return jsonify({"error": "A sync job is already running"}), 409
+
+    data = request.json or {}
+    do_scrape = data.get("scrape", False)
+    do_summarize = data.get("summarize", False)
+    headless = data.get("headless", True)
+
+    if not do_scrape and not do_summarize:
+        return jsonify({"error": "Must specify at least one of: scrape, summarize"}), 400
+
+    thread = threading.Thread(
+        target=_run_sync,
+        args=(do_scrape, do_summarize),
+        kwargs={"headless": headless},
+        daemon=True,
+    )
+    thread.start()
+
+    return jsonify({"status": "started"})
+
+
+@app.route("/api/sync/status")
+def api_sync_status():
+    """Return current sync state."""
+    return jsonify({
+        "running": sync_state["running"],
+        "phase": sync_state["phase"],
+        "status": sync_state["status"],
+        "message": sync_state["message"],
+        "progress": sync_state["progress"],
+        "error": sync_state["error"],
+        "log": sync_state["log"][-50:],
+        "result": sync_state["result"],
+    })
+
+
+@app.route("/api/sync/cancel", methods=["POST"])
+def api_sync_cancel():
+    """Request cancellation of the current sync job (best-effort)."""
+    if not sync_state["running"]:
+        return jsonify({"error": "No sync job is running"}), 400
+    sync_state["cancel_requested"] = True
+    return jsonify({"status": "cancel_requested"})
+
+
+if __name__ == "__main__":
+    app.run(debug=True, port=5000)

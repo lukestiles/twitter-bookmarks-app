@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+
+{% block title %}Chat - Twitter Bookmarks{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto">
+    <div class="bg-white rounded-lg shadow">
+        <!-- Header -->
+        <div class="border-b px-6 py-4 flex items-center justify-between">
+            <div>
+                <h1 class="text-xl font-bold text-gray-900">Chat with Your Bookmarks</h1>
+                <p class="text-sm text-gray-500">Ask questions, find tweets, or brainstorm new content ideas</p>
+            </div>
+            <button onclick="resetChat()" class="text-sm text-gray-500 hover:text-gray-700 flex items-center">
+                <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                </svg>
+                New Chat
+            </button>
+        </div>
+
+        <!-- Messages -->
+        <div id="chatMessages" class="chat-messages overflow-y-auto p-6 space-y-4">
+            <!-- Welcome message -->
+            <div class="flex items-start space-x-3">
+                <div class="flex-shrink-0 w-8 h-8 rounded-full bg-twitter flex items-center justify-center">
+                    <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24">
+                        <path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
+                    </svg>
+                </div>
+                <div class="flex-1 bg-gray-100 rounded-lg p-4">
+                    <p class="text-gray-700">
+                        Hi! I'm here to help you explore your bookmarked tweets. You can:
+                    </p>
+                    <ul class="mt-2 text-gray-600 text-sm space-y-1">
+                        <li>• Ask questions about your bookmarks</li>
+                        <li>• Find tweets on specific topics</li>
+                        <li>• Get ideas for new tweets or content</li>
+                        <li>• Explore themes and patterns</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <!-- Input -->
+        <div class="border-t p-4">
+            <form onsubmit="sendMessage(event)" class="flex space-x-4">
+                <input type="text" id="messageInput"
+                       placeholder="Ask about your bookmarks or brainstorm ideas..."
+                       class="flex-1 rounded-lg border-gray-300 shadow-sm focus:border-twitter focus:ring-twitter"
+                       autocomplete="off">
+                <button type="submit" id="sendButton"
+                        class="px-6 py-2 bg-twitter text-white rounded-lg hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-twitter focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed flex items-center">
+                    <span>Send</span>
+                    <svg id="sendIcon" class="w-4 h-4 ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
+                    </svg>
+                    <svg id="loadingIcon" class="hidden w-4 h-4 ml-2 animate-spin" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                </button>
+            </form>
+
+            <!-- Suggestion chips -->
+            <div class="mt-3 flex flex-wrap gap-2">
+                <button onclick="useSuggestion('What are the main themes in my bookmarks?')"
+                        class="text-sm px-3 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50">
+                    Main themes?
+                </button>
+                <button onclick="useSuggestion('Give me 5 tweet ideas based on my bookmarks')"
+                        class="text-sm px-3 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50">
+                    Tweet ideas
+                </button>
+                <button onclick="useSuggestion('What topics should I explore more?')"
+                        class="text-sm px-3 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50">
+                    Topics to explore
+                </button>
+                <button onclick="useSuggestion('Summarize the most insightful tweets')"
+                        class="text-sm px-3 py-1 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50">
+                    Best insights
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const chatMessages = document.getElementById('chatMessages');
+const messageInput = document.getElementById('messageInput');
+const sendButton = document.getElementById('sendButton');
+const sendIcon = document.getElementById('sendIcon');
+const loadingIcon = document.getElementById('loadingIcon');
+
+function addMessage(content, isUser = false) {
+    const messageDiv = document.createElement('div');
+    messageDiv.className = 'flex items-start space-x-3';
+
+    if (isUser) {
+        messageDiv.innerHTML = `
+            <div class="flex-1 flex justify-end">
+                <div class="bg-twitter text-white rounded-lg p-4 max-w-[80%]">
+                    <p>${escapeHtml(content)}</p>
+                </div>
+            </div>
+            <div class="flex-shrink-0 w-8 h-8 rounded-full bg-gray-300 flex items-center justify-center">
+                <svg class="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/>
+                </svg>
+            </div>
+        `;
+    } else {
+        messageDiv.innerHTML = `
+            <div class="flex-shrink-0 w-8 h-8 rounded-full bg-twitter flex items-center justify-center">
+                <svg class="w-5 h-5 text-white" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
+                </svg>
+            </div>
+            <div class="flex-1 bg-gray-100 rounded-lg p-4 max-w-[80%]">
+                <div class="prose prose-sm text-gray-700">${formatResponse(content)}</div>
+            </div>
+        `;
+    }
+
+    chatMessages.appendChild(messageDiv);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+function formatResponse(text) {
+    // Convert markdown-like formatting to HTML
+    return text
+        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.*?)\*/g, '<em>$1</em>')
+        .replace(/\n\n/g, '</p><p>')
+        .replace(/\n/g, '<br>')
+        .replace(/^(.*)$/gm, '<p>$1</p>')
+        .replace(/<p><\/p>/g, '');
+}
+
+function setLoading(loading) {
+    sendButton.disabled = loading;
+    messageInput.disabled = loading;
+    sendIcon.classList.toggle('hidden', loading);
+    loadingIcon.classList.toggle('hidden', !loading);
+}
+
+async function sendMessage(event) {
+    event.preventDefault();
+
+    const message = messageInput.value.trim();
+    if (!message) return;
+
+    addMessage(message, true);
+    messageInput.value = '';
+    setLoading(true);
+
+    try {
+        const response = await fetch('/api/chat', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ message })
+        });
+
+        const data = await response.json();
+
+        if (data.error) {
+            addMessage('Sorry, there was an error: ' + data.error);
+        } else {
+            addMessage(data.response);
+        }
+    } catch (error) {
+        addMessage('Sorry, there was an error connecting to the server.');
+    } finally {
+        setLoading(false);
+        messageInput.focus();
+    }
+}
+
+async function resetChat() {
+    try {
+        await fetch('/api/chat/reset', { method: 'POST' });
+
+        // Clear messages except welcome
+        while (chatMessages.children.length > 1) {
+            chatMessages.removeChild(chatMessages.lastChild);
+        }
+    } catch (error) {
+        console.error('Error resetting chat:', error);
+    }
+}
+
+function useSuggestion(text) {
+    messageInput.value = text;
+    messageInput.focus();
+}
+</script>
+{% endblock %}

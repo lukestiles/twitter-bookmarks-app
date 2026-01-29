@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+
+{% block title %}Tweets - Twitter Bookmarks{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+    <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <h1 class="text-2xl font-bold text-gray-900">Bookmarked Tweets</h1>
+
+        <!-- Filters -->
+        <div class="flex flex-wrap gap-3">
+            <select id="folderFilter" onchange="applyFilters()"
+                    class="rounded-lg border-gray-300 shadow-sm focus:border-twitter focus:ring-twitter text-sm">
+                <option value="">All Folders</option>
+                {% for folder in folders %}
+                <option value="{{ folder }}" {% if current_folder == folder %}selected{% endif %}>{{ folder }}</option>
+                {% endfor %}
+            </select>
+
+            <select id="dateFilter" onchange="applyFilters()"
+                    class="rounded-lg border-gray-300 shadow-sm focus:border-twitter focus:ring-twitter text-sm">
+                <option value="">All Dates</option>
+                {% for d in dates %}
+                <option value="{{ d }}" {% if current_date == d|string %}selected{% endif %}>{{ d }}</option>
+                {% endfor %}
+            </select>
+        </div>
+    </div>
+
+    <!-- Tweet Grid -->
+    <div class="grid gap-4">
+        {% for tweet in tweets %}
+        <div class="tweet-card bg-white rounded-lg shadow p-5">
+            <div class="flex items-start space-x-4">
+                <div class="flex-shrink-0">
+                    <div class="w-12 h-12 rounded-full bg-twitter flex items-center justify-center text-white font-bold text-lg">
+                        {{ tweet.author_username[0]|upper }}
+                    </div>
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center space-x-2 flex-wrap">
+                        <span class="font-bold text-gray-900">{{ tweet.author_display_name }}</span>
+                        <span class="text-gray-500">@{{ tweet.author_username }}</span>
+                        {% if tweet.timestamp %}
+                        <span class="text-gray-400 text-sm">· {{ tweet.tweet_date }}</span>
+                        {% endif %}
+                    </div>
+                    <p class="text-gray-800 mt-2 whitespace-pre-wrap">{{ tweet.content }}</p>
+
+                    {% if tweet.media_urls %}
+                    <div class="mt-3 flex gap-2 overflow-x-auto">
+                        {% for media_url in tweet.media_urls[:4] %}
+                        <img src="{{ media_url }}" alt="Tweet media" class="rounded-lg max-h-48 object-cover">
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+
+                    <div class="flex items-center justify-between mt-4">
+                        <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-600">
+                            📁 {{ tweet.folder }}
+                        </span>
+                        <a href="{{ tweet.url }}" target="_blank"
+                           class="inline-flex items-center text-sm text-twitter hover:underline">
+                            View on Twitter
+                            <svg class="w-4 h-4 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                            </svg>
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% else %}
+        <div class="bg-white rounded-lg shadow p-8 text-center">
+            <svg class="w-16 h-16 mx-auto text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/>
+            </svg>
+            <p class="mt-4 text-gray-500">No tweets found. Try adjusting your filters or run a sync.</p>
+        </div>
+        {% endfor %}
+    </div>
+
+    <!-- Pagination -->
+    {% if tweets %}
+    <div class="flex justify-center space-x-4">
+        {% if page > 1 %}
+        <a href="?folder={{ current_folder or '' }}&date={{ current_date or '' }}&page={{ page - 1 }}"
+           class="px-4 py-2 rounded-lg bg-white shadow text-gray-700 hover:bg-gray-50">
+            ← Previous
+        </a>
+        {% endif %}
+        <span class="px-4 py-2 text-gray-500">Page {{ page }}</span>
+        {% if tweets|length == 20 %}
+        <a href="?folder={{ current_folder or '' }}&date={{ current_date or '' }}&page={{ page + 1 }}"
+           class="px-4 py-2 rounded-lg bg-white shadow text-gray-700 hover:bg-gray-50">
+            Next →
+        </a>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function applyFilters() {
+    const folder = document.getElementById('folderFilter').value;
+    const date = document.getElementById('dateFilter').value;
+
+    let url = '/tweets?';
+    if (folder) url += `folder=${encodeURIComponent(folder)}&`;
+    if (date) url += `date=${encodeURIComponent(date)}&`;
+
+    window.location.href = url;
+}
+</script>
+{% endblock %}
