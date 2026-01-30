@@ -90,6 +90,15 @@ class FolderSummary(Base):
         }
 
 
+class Setting(Base):
+    """Key-value settings store."""
+    __tablename__ = "settings"
+
+    key = Column(String(100), primary_key=True)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class Database:
     """Database operations for tweets and summaries."""
 
@@ -328,3 +337,65 @@ class Database:
         for t in tweets:
             context_parts.append(f"@{t['author_username']} ({t['folder']}): {t['content']}")
         return "\n\n".join(context_parts)
+
+    # Settings operations
+    def get_setting(self, key: str, default: str = None) -> Optional[str]:
+        """Get a setting value by key."""
+        with self.get_session() as session:
+            setting = session.query(Setting).filter(Setting.key == key).first()
+            return setting.value if setting else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Set a setting value (upsert)."""
+        with self.get_session() as session:
+            existing = session.query(Setting).filter(Setting.key == key).first()
+            if existing:
+                existing.value = value
+                existing.updated_at = datetime.utcnow()
+            else:
+                session.add(Setting(key=key, value=value))
+            session.commit()
+
+    def delete_setting(self, key: str) -> None:
+        """Delete a setting by key."""
+        with self.get_session() as session:
+            session.query(Setting).filter(Setting.key == key).delete()
+            session.commit()
+
+    def get_all_settings(self) -> dict:
+        """Get all settings as a dict."""
+        with self.get_session() as session:
+            settings = session.query(Setting).all()
+            return {s.key: s.value for s in settings}
+
+    def get_provider_config(self, purpose: str) -> dict:
+        """Resolve provider config for a given purpose ('summary' or 'chat').
+
+        Fallback chain: DB setting -> env var -> hardcoded default.
+        """
+        provider = self.get_setting(f"{purpose}_provider") or "openai"
+
+        # Per-provider defaults
+        defaults = {
+            "openai": {
+                "summary": {"model": os.getenv("SUMMARIZER_MODEL", "gpt-4.1-nano"), "api_key": os.getenv("OPENAI_API_KEY", ""), "api_base": ""},
+                "chat": {"model": "gpt-4.1-mini", "api_key": os.getenv("OPENAI_API_KEY", ""), "api_base": ""},
+            },
+            "anthropic": {
+                "summary": {"model": "claude-haiku-3-5-20241022", "api_key": os.getenv("ANTHROPIC_API_KEY", ""), "api_base": ""},
+                "chat": {"model": "claude-sonnet-4-20250514", "api_key": os.getenv("ANTHROPIC_API_KEY", ""), "api_base": ""},
+            },
+            "ollama": {
+                "summary": {"model": "llama3", "api_key": "ollama", "api_base": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")},
+                "chat": {"model": "llama3", "api_key": "ollama", "api_base": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")},
+            },
+        }
+
+        provider_defaults = defaults.get(provider, defaults["openai"]).get(purpose, defaults["openai"]["summary"])
+
+        return {
+            "provider": provider,
+            "model": self.get_setting(f"{purpose}_model") or provider_defaults["model"],
+            "api_key": self.get_setting(f"{purpose}_api_key") or provider_defaults["api_key"],
+            "api_base": self.get_setting(f"{purpose}_api_base") or provider_defaults["api_base"],
+        }

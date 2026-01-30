@@ -10,6 +10,7 @@ sqlalchemy>=2.0.40
 
 # AI/LLM
 openai
+anthropic
 
 # Utilities
 python-dotenv==1.0.0

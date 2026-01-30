@@ -34,7 +34,8 @@ chat_assistants = {}
 def get_chat_assistant(session_id: str) -> ChatAssistant:
     """Get or create chat assistant for session."""
     if session_id not in chat_assistants:
-        chat_assistants[session_id] = ChatAssistant()
+        config = db.get_provider_config("chat")
+        chat_assistants[session_id] = ChatAssistant(provider_config=config)
     return chat_assistants[session_id]
 
 
@@ -110,10 +111,12 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
 
         # --- Summarize phase ---
         if do_summarize:
-            sync_state.update({"phase": "summarize", "status": "submitting_batch", "message": "Preparing batch summarization..."})
+            sync_state.update({"phase": "summarize", "status": "submitting_batch", "message": "Preparing summarization..."})
 
             try:
-                batch_summarizer = BatchSummarizer()
+                summary_config = db.get_provider_config("summary")
+                summary_provider = summary_config["provider"]
+                batch_summarizer = BatchSummarizer(provider_config=summary_config)
 
                 # Collect requests (same logic as sync.generate_summaries_batch)
                 unsummarized_dates = db.get_unsummarized_dates()
@@ -163,8 +166,101 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
 
                 if not request_items:
                     sync_state["message"] = "No dates need summarization"
+                elif summary_provider == "ollama":
+                    # Sequential fallback for Ollama
+                    sync_state.update({"status": "summarizing", "message": f"Summarizing {len(request_items)} items sequentially..."})
+
+                    def progress_cb(done, total):
+                        if sync_state["cancel_requested"]:
+                            raise RuntimeError("Cancelled by user")
+                        sync_state["progress"] = f"{done}/{total}"
+                        sync_state["message"] = f"Summarizing {done}/{total}..."
+
+                    results = batch_summarizer._run_sequential(request_items, progress_callback=progress_cb)
+
+                    sync_state.update({"status": "processing_results", "message": "Processing results..."})
+                    for custom_id, parsed in results.items():
+                        meta = request_metadata.get(custom_id)
+                        if not meta:
+                            continue
+                        if meta["type"] == "daily":
+                            db.save_daily_summary(
+                                summary_date=meta["date"],
+                                summary=parsed["summary"],
+                                tweet_count=meta["tweet_count"],
+                                key_themes=parsed["themes"],
+                            )
+                            new_summaries += 1
+                        elif meta["type"] == "folder":
+                            db.save_folder_summary(
+                                folder=meta["folder"],
+                                summary_date=meta["date"],
+                                summary=parsed["summary"],
+                                tweet_count=meta["tweet_count"],
+                                key_topics=parsed["themes"],
+                            )
+
+                    sync_state["message"] = f"Created {new_summaries} summaries"
+                elif summary_provider == "anthropic":
+                    # Anthropic batch path
+                    sync_state["message"] = f"Submitting Anthropic batch with {len(request_items)} requests..."
+                    batch_id = batch_summarizer._submit_batch_anthropic(request_items)
+
+                    sync_state.update({"status": "polling_batch", "message": f"Polling Anthropic batch {batch_id}..."})
+                    elapsed = 0
+                    poll_interval = 30
+                    max_wait = 3600
+
+                    while elapsed < max_wait:
+                        if sync_state["cancel_requested"]:
+                            sync_state.update({"status": "error", "error": "Cancelled by user", "message": "Cancelled by user"})
+                            return
+
+                        batch_obj = batch_summarizer.anthropic_client.messages.batches.retrieve(batch_id)
+                        status = batch_obj.processing_status
+                        counts = batch_obj.request_counts
+                        sync_state["progress"] = f"{counts.succeeded}/{counts.succeeded + counts.processing + counts.errored}"
+                        sync_state["message"] = f"Anthropic batch {status}: {counts.succeeded} succeeded, {counts.processing} processing"
+
+                        if status == "ended":
+                            break
+                        if status in ("canceling", "canceled"):
+                            sync_state.update({"status": "error", "error": f"Batch {status}", "message": f"Batch {status}"})
+                            return
+
+                        time.sleep(poll_interval)
+                        elapsed += poll_interval
+                    else:
+                        sync_state.update({"status": "error", "error": f"Batch timed out after {max_wait}s", "message": f"Batch timed out after {max_wait}s"})
+                        return
+
+                    sync_state.update({"status": "processing_results", "message": "Processing Anthropic batch results..."})
+                    results = batch_summarizer._download_results_anthropic(batch_obj)
+
+                    for custom_id, parsed in results.items():
+                        meta = request_metadata.get(custom_id)
+                        if not meta:
+                            continue
+                        if meta["type"] == "daily":
+                            db.save_daily_summary(
+                                summary_date=meta["date"],
+                                summary=parsed["summary"],
+                                tweet_count=meta["tweet_count"],
+                                key_themes=parsed["themes"],
+                            )
+                            new_summaries += 1
+                        elif meta["type"] == "folder":
+                            db.save_folder_summary(
+                                folder=meta["folder"],
+                                summary_date=meta["date"],
+                                summary=parsed["summary"],
+                                tweet_count=meta["tweet_count"],
+                                key_topics=parsed["themes"],
+                            )
+
+                    sync_state["message"] = f"Created {new_summaries} summaries from Anthropic batch"
                 else:
-                    # Submit batch
+                    # OpenAI batch path (default)
                     sync_state["message"] = f"Submitting batch with {len(request_items)} requests..."
                     batch_requests = batch_summarizer.build_batch_requests(request_items)
                     batch_id = batch_summarizer.submit_batch(batch_requests)
@@ -453,6 +549,64 @@ def api_stats():
         "folders": db.get_folders(),
         "dates_count": len(db.get_dates_with_tweets())
     })
+
+
+# ============ Settings API Routes ============
+
+@app.route("/api/settings", methods=["GET"])
+def api_settings_get():
+    """Return all settings with API keys masked."""
+    settings = db.get_all_settings()
+
+    # Build response with defaults for unset keys
+    defaults = {
+        "summary_provider": "openai",
+        "summary_model": "",
+        "summary_api_key": "",
+        "summary_api_base": "",
+        "chat_provider": "openai",
+        "chat_model": "",
+        "chat_api_key": "",
+        "chat_api_base": "",
+    }
+
+    result = {}
+    for key, default in defaults.items():
+        value = settings.get(key, default)
+        # Mask API keys — show only last 4 chars
+        if "api_key" in key and value and len(value) > 4:
+            result[key] = "*" * (len(value) - 4) + value[-4:]
+        else:
+            result[key] = value
+
+    return jsonify(result)
+
+
+@app.route("/api/settings", methods=["POST"])
+def api_settings_post():
+    """Update settings. Empty values delete the setting (falls back to env var)."""
+    data = request.json or {}
+
+    allowed_keys = {
+        "summary_provider", "summary_model", "summary_api_key", "summary_api_base",
+        "chat_provider", "chat_model", "chat_api_key", "chat_api_base",
+    }
+
+    for key, value in data.items():
+        if key not in allowed_keys:
+            continue
+        # Skip masked API key values (don't overwrite with the mask)
+        if "api_key" in key and value and value.startswith("*"):
+            continue
+        if value:
+            db.set_setting(key, value)
+        else:
+            db.delete_setting(key)
+
+    # Clear chat assistants to force re-creation with new config
+    chat_assistants.clear()
+
+    return jsonify({"status": "ok"})
 
 
 # ============ Sync API Routes ============
