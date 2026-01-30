@@ -14,3 +14,7 @@ openai
 # Utilities
 python-dotenv==1.0.0
 apscheduler==3.10.4
+
+# Testing
+pytest>=8.0.0
+pytest-flask>=1.3.0
