@@ -5,6 +5,7 @@ Detailed guide for operating the Twitter Bookmarks Manager.
 ## Table of Contents
 
 - [First-Time Setup](#first-time-setup)
+- [Desktop App (Electron)](#desktop-app-electron)
 - [Web Interface](#web-interface)
 - [CLI Sync](#cli-sync)
 - [Scheduling with Cron](#scheduling-with-cron)
@@ -55,18 +56,24 @@ BROWSER_DATA_DIR=./browser_data
 SUMMARIZER_MODEL=gpt-4.1-nano
 ```
 
-### 3. Establish Browser Session
+### 3. Install Electron (for desktop app)
 
-The scraper uses Playwright to automate a Chromium browser. The first run must be non-headless so you can complete Twitter's login flow (which may include CAPTCHAs or phone verification).
+```bash
+cd electron
+npm install
+```
 
-**Option A: Via the web UI**
+### 4. First Login
 
-1. Run `uv run app.py`
-2. Go to http://localhost:5000/sync
-3. Check "Show browser window"
-4. Click "Run Scrape"
-5. Complete login in the browser that opens
-6. The session saves to `browser_data/`
+The scraper uses Playwright to automate a Chromium browser. On the first scrape, a visible browser window opens automatically for Twitter login (which may include CAPTCHAs or phone verification). After authentication, the window closes and scraping continues headless.
+
+**Option A: Via the desktop app**
+
+1. Run `cd electron && npm start`
+2. Go to the Dashboard
+3. Click "Run Scrape"
+4. Complete login in the Chromium browser window that opens
+5. The session saves automatically; scraping continues headless
 
 **Option B: Via CLI**
 
@@ -74,30 +81,53 @@ The scraper uses Playwright to automate a Chromium browser. The first run must b
 uv run sync.py --scrape
 ```
 
-Without `--headless`, the browser window opens for interactive login.
+The scraper opens a visible browser for login if needed, then switches to headless for scraping.
 
-After the first successful login, all future runs can use `--headless` or leave "Show browser window" unchecked.
+After the first successful login, all future runs are fully headless.
+
+---
+
+## Desktop App (Electron)
+
+Launch the desktop app:
+
+```bash
+cd electron && npm start
+```
+
+Electron spawns the Flask backend on port 5151 automatically and opens a native window. Data is stored in:
+
+- **macOS**: `~/Library/Application Support/TwitterBookmarks/`
+- **Windows**: `%APPDATA%/TwitterBookmarks/`
+- **Linux**: `~/.config/TwitterBookmarks/`
+
+External links (e.g., "View on Twitter") open in your system browser.
 
 ---
 
 ## Web Interface
 
-Start the app:
+Start without Electron:
 
 ```bash
-uv run app.py
+FLASK_PORT=5151 uv run app.py
 ```
 
-Open http://localhost:5000.
+Open http://localhost:5151.
 
-### Dashboard (`/`)
+### Chat (`/`)
 
-The home page shows:
+The home page is the chat interface (see below).
+
+### Dashboard (`/dashboard`)
+
+Shows:
 
 - **Stats cards** -- Total bookmarks, folder count, summary count
 - **Folder chips** -- Quick links to filter tweets by folder
 - **Recent summaries** -- Latest daily summaries with key themes
 - **Recent tweets** -- Last 10 imported tweets
+- **Sync controls** -- Scrape, summarize, and full sync buttons
 
 ### Tweets (`/tweets`)
 
@@ -116,7 +146,7 @@ Two-column layout:
 - **Right**: Folder summaries with folder badge and key topics
 - **Folder filter**: Narrow folder summaries to one folder
 
-### Chat (`/chat`)
+### Chat (`/`)
 
 Interactive conversation with your bookmarks:
 
@@ -125,17 +155,13 @@ Interactive conversation with your bookmarks:
 - Explore: "What topics should I explore more?"
 - Analyze: "Summarize the most insightful tweets"
 
-The chat maintains conversation history (last 20 messages) per browser session. Click "New Chat" to reset.
+The chat maintains conversation history (last 20 messages) per session, persisted to the database. History survives app restarts. Click "New Chat" to reset.
 
 The assistant has access to your 50 most recent tweets and 5 most recent daily summaries as context.
 
-### Search (`/search`)
+### Sync (on Dashboard)
 
-Full-text search across tweet content. Results display as tweet cards with the same format as the Tweets page.
-
-### Sync (`/sync`)
-
-Control panel for triggering scrape and summarize jobs from the browser.
+Control panel for triggering scrape and summarize jobs.
 
 **Action cards:**
 
@@ -145,9 +171,7 @@ Control panel for triggering scrape and summarize jobs from the browser.
 | Batch Summarize | Generate AI summaries for unsummarized dates |
 | Full Sync | Run scrape then summarize in sequence |
 
-**Options:**
-
-- **Show browser window** -- Uncheck for headless mode. Check when you need to log in interactively (first run, or after deleting `browser_data/`).
+The scraper automatically opens a visible browser window when login is needed, then switches to headless for the actual scraping.
 
 **Status panel** (appears when a job is running):
 
@@ -169,7 +193,7 @@ Only one sync job can run at a time. Buttons are disabled while a job is in prog
 
 ## CLI Sync
 
-`sync.py` is a standalone script for automation. It logs to both stdout and `sync.log`.
+`sync.py` is a standalone script for automation. It logs to both stdout and `sync.log` (written to the app data directory when `DATABASE_PATH` is set).
 
 ### Commands
 
@@ -304,7 +328,7 @@ Returns: `{"tweet_count": 367, "folder_count": 5, "folders": ["Tech", ...], "dat
 POST /api/sync/start
 Content-Type: application/json
 
-{"scrape": true, "summarize": true, "headless": false}
+{"scrape": true, "summarize": true, "headless": true}
 ```
 
 Returns: `{"status": "started"}` or `409` if a job is already running.
@@ -354,9 +378,9 @@ Cancellation is best-effort -- the cancel flag is checked between batch poll ite
 
 **Fix:**
 1. Delete `browser_data/` if it exists (corrupted session)
-2. Run with browser visible (check "Show browser window" on /sync, or omit `--headless` on CLI)
+2. Run a scrape again -- the scraper automatically opens a visible browser for login when needed
 3. Complete any CAPTCHAs or verification challenges manually
-4. The session saves automatically for future headless runs
+4. The session saves automatically; scraping continues headless
 
 ### No Tweets Scraped
 
@@ -367,7 +391,7 @@ Cancellation is best-effort -- the cancel flag is checked between batch poll ite
 **Fix:**
 - Check that you have bookmarks on Twitter
 - Check `sync.log` for detailed error messages
-- Try running non-headless to see what the browser is doing
+- The scraper opens a visible browser automatically if login is needed
 
 ### Batch API Slow
 

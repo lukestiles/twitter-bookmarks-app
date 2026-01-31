@@ -26,12 +26,16 @@ from scraper import TwitterBookmarksScraper
 from summarizer import TweetSummarizer, BatchSummarizer
 
 # Configure logging
+_db_path = os.getenv("DATABASE_PATH", "./data/bookmarks.db")
+_log_dir = os.path.dirname(os.path.dirname(os.path.abspath(_db_path))) if os.path.dirname(_db_path) else "."
+_log_path = os.path.join(_log_dir, "sync.log")
+
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
     handlers=[
         logging.StreamHandler(),
-        logging.FileHandler('sync.log')
+        logging.FileHandler(_log_path)
     ]
 )
 logger = logging.getLogger(__name__)
@@ -296,9 +300,9 @@ def main():
                         max_wait=args.max_wait,
                     )
                 except Exception as e:
-                    logger.error(f"Batch summarization failed: {e}")
-                    logger.info("Falling back to synchronous summarization...")
+                    logger.warning(f"Batch summarization failed ({type(e).__name__}: {e}); falling back to synchronous summarization")
                     new_summaries = generate_summaries(db, days_back=args.days)
+                    logger.info(f"Synchronous fallback completed: {new_summaries} summaries")
             logger.info(f"Summarization complete: {new_summaries} summaries")
 
         logger.info("Sync completed successfully!")

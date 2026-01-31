@@ -396,7 +396,8 @@ class BatchSummarizer:
 class ChatAssistant:
     """Chat interface for querying tweets and brainstorming."""
 
-    def __init__(self, api_key: str = None, provider_config: dict = None):
+    def __init__(self, api_key: str = None, provider_config: dict = None,
+                 db=None, session_id: str = None):
         if provider_config:
             self.config = provider_config
         else:
@@ -406,10 +407,18 @@ class ChatAssistant:
                 "api_key": api_key or os.getenv("OPENAI_API_KEY", ""),
                 "api_base": "",
             }
+        self.db = db
+        self.session_id = session_id
         self.conversation_history = []
+
+        # Load existing history from DB if available
+        if self.db and self.session_id:
+            self.conversation_history = self.db.get_chat_history(self.session_id, limit=20)
 
     def reset_conversation(self):
         """Clear conversation history."""
+        if self.db and self.session_id:
+            self.db.delete_chat_session(self.session_id)
         self.conversation_history = []
 
     def chat(self, user_message: str, tweets_context: str,
@@ -438,6 +447,10 @@ Be helpful, creative, and insightful. When brainstorming, build on the themes an
             "content": user_message
         })
 
+        # Persist user message
+        if self.db and self.session_id:
+            self.db.save_chat_message(self.session_id, "user", user_message)
+
         messages = [{"role": "system", "content": system_prompt}] + self.conversation_history
 
         assistant_message = create_completion(self.config, messages, max_tokens=2000)
@@ -446,6 +459,10 @@ Be helpful, creative, and insightful. When brainstorming, build on the themes an
             "role": "assistant",
             "content": assistant_message
         })
+
+        # Persist assistant message
+        if self.db and self.session_id:
+            self.db.save_chat_message(self.session_id, "assistant", assistant_message)
 
         # Keep conversation history manageable
         if len(self.conversation_history) > 20:

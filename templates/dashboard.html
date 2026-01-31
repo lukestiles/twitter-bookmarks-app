@@ -183,15 +183,6 @@
             </div>
         </div>
 
-        <!-- Options -->
-        <div class="border rounded-lg p-4 mb-6 flex items-center">
-            <label class="flex items-center cursor-pointer">
-                <input type="checkbox" id="show-browser" class="rounded border-gray-300 text-blue-600 mr-2" {% if not has_session %}checked{% endif %}>
-                <span class="text-sm text-gray-700">Show browser window</span>
-            </label>
-            <span class="text-xs text-gray-400 ml-2">(required for first login — uncheck after session is saved)</span>
-        </div>
-
         <!-- Status Panel -->
         <div id="status-panel" class="hidden border rounded-lg mb-6">
             <div class="border-b px-6 py-4 flex items-center justify-between">
@@ -305,8 +296,7 @@ function updateProgress(progress) {
 }
 
 async function startSync(action) {
-    const headless = !document.getElementById('show-browser').checked;
-    const payload = { headless };
+    const payload = { headless: true };
     if (action === 'scrape') {
         payload.scrape = true;
     } else if (action === 'summarize') {

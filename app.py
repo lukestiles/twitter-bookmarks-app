@@ -7,6 +7,7 @@ import os
 import sys
 import logging
 import threading
+import traceback
 import time
 from datetime import date, datetime, timedelta
 from flask import Flask, render_template, request, jsonify, session, redirect
@@ -29,13 +30,19 @@ db = Database(db_path)
 
 # Chat assistant instance (per-request, with session history)
 chat_assistants = {}
+MAX_CHAT_ASSISTANTS = 100
 
 
 def get_chat_assistant(session_id: str) -> ChatAssistant:
     """Get or create chat assistant for session."""
     if session_id not in chat_assistants:
+        while len(chat_assistants) >= MAX_CHAT_ASSISTANTS:
+            oldest_key = next(iter(chat_assistants))
+            del chat_assistants[oldest_key]
         config = db.get_provider_config("chat")
-        chat_assistants[session_id] = ChatAssistant(provider_config=config)
+        chat_assistants[session_id] = ChatAssistant(
+            provider_config=config, db=db, session_id=session_id
+        )
     return chat_assistants[session_id]
 
 
@@ -54,6 +61,12 @@ sync_state = {
     "result": None,
     "cancel_requested": False,
 }
+_sync_lock = threading.Lock()
+
+
+def _update_sync(**kwargs):
+    with _sync_lock:
+        sync_state.update(kwargs)
 
 
 class SyncLogHandler(logging.Handler):
@@ -61,10 +74,11 @@ class SyncLogHandler(logging.Handler):
 
     def emit(self, record):
         msg = self.format(record)
-        sync_state["log"].append(msg)
-        if len(sync_state["log"]) > MAX_LOG_LINES:
-            sync_state["log"] = sync_state["log"][-MAX_LOG_LINES:]
-        sync_state["message"] = msg
+        with _sync_lock:
+            sync_state["log"].append(msg)
+            if len(sync_state["log"]) > MAX_LOG_LINES:
+                sync_state["log"] = sync_state["log"][-MAX_LOG_LINES:]
+            sync_state["message"] = msg
 
 
 def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
@@ -78,17 +92,17 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
     root_logger = logging.getLogger()
     root_logger.addHandler(handler)
 
-    sync_state.update({
-        "running": True,
-        "phase": None,
-        "status": "idle",
-        "message": "Starting sync...",
-        "progress": None,
-        "error": None,
-        "log": [],
-        "result": None,
-        "cancel_requested": False,
-    })
+    _update_sync(
+        running=True,
+        phase=None,
+        status="idle",
+        message="Starting sync...",
+        progress=None,
+        error=None,
+        log=[],
+        result=None,
+        cancel_requested=False,
+    )
 
     new_tweets = 0
     new_summaries = 0
@@ -96,22 +110,23 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
     try:
         # --- Scrape phase ---
         if do_scrape:
-            sync_state.update({"phase": "scrape", "status": "scraping", "message": "Scraping bookmarks..."})
+            _update_sync(phase="scrape", status="scraping", message="Scraping bookmarks...")
 
             try:
                 new_tweets = scrape_bookmarks(db, headless=headless)
-                sync_state["message"] = f"Scrape complete: {new_tweets} new tweets"
+                _update_sync(message=f"Scrape complete: {new_tweets} new tweets")
             except Exception as e:
-                sync_state.update({"status": "error", "error": f"Scrape failed: {e}", "message": f"Scrape failed: {e}"})
+                _update_sync(status="error", error=f"Scrape failed: {e}\n{traceback.format_exc()}", message=f"Scrape failed: {e}")
                 return
 
-            if sync_state["cancel_requested"]:
-                sync_state.update({"status": "error", "error": "Cancelled by user", "message": "Cancelled by user"})
-                return
+            with _sync_lock:
+                if sync_state["cancel_requested"]:
+                    _update_sync(status="error", error="Cancelled by user", message="Cancelled by user")
+                    return
 
         # --- Summarize phase ---
         if do_summarize:
-            sync_state.update({"phase": "summarize", "status": "submitting_batch", "message": "Preparing summarization..."})
+            _update_sync(phase="summarize", status="submitting_batch", message="Preparing summarization...")
 
             try:
                 summary_config = db.get_provider_config("summary")
@@ -165,20 +180,20 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
                         }
 
                 if not request_items:
-                    sync_state["message"] = "No dates need summarization"
+                    _update_sync(message="No dates need summarization")
                 elif summary_provider == "ollama":
                     # Sequential fallback for Ollama
-                    sync_state.update({"status": "summarizing", "message": f"Summarizing {len(request_items)} items sequentially..."})
+                    _update_sync(status="summarizing", message=f"Summarizing {len(request_items)} items sequentially...")
 
                     def progress_cb(done, total):
-                        if sync_state["cancel_requested"]:
-                            raise RuntimeError("Cancelled by user")
-                        sync_state["progress"] = f"{done}/{total}"
-                        sync_state["message"] = f"Summarizing {done}/{total}..."
+                        with _sync_lock:
+                            if sync_state["cancel_requested"]:
+                                raise RuntimeError("Cancelled by user")
+                        _update_sync(progress=f"{done}/{total}", message=f"Summarizing {done}/{total}...")
 
                     results = batch_summarizer._run_sequential(request_items, progress_callback=progress_cb)
 
-                    sync_state.update({"status": "processing_results", "message": "Processing results..."})
+                    _update_sync(status="processing_results", message="Processing results...")
                     for custom_id, parsed in results.items():
                         meta = request_metadata.get(custom_id)
                         if not meta:
@@ -200,41 +215,44 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
                                 key_topics=parsed["themes"],
                             )
 
-                    sync_state["message"] = f"Created {new_summaries} summaries"
+                    _update_sync(message=f"Created {new_summaries} summaries")
                 elif summary_provider == "anthropic":
                     # Anthropic batch path
-                    sync_state["message"] = f"Submitting Anthropic batch with {len(request_items)} requests..."
+                    _update_sync(message=f"Submitting Anthropic batch with {len(request_items)} requests...")
                     batch_id = batch_summarizer._submit_batch_anthropic(request_items)
 
-                    sync_state.update({"status": "polling_batch", "message": f"Polling Anthropic batch {batch_id}..."})
+                    _update_sync(status="polling_batch", message=f"Polling Anthropic batch {batch_id}...")
                     elapsed = 0
                     poll_interval = 30
                     max_wait = 3600
 
                     while elapsed < max_wait:
-                        if sync_state["cancel_requested"]:
-                            sync_state.update({"status": "error", "error": "Cancelled by user", "message": "Cancelled by user"})
-                            return
+                        with _sync_lock:
+                            if sync_state["cancel_requested"]:
+                                _update_sync(status="error", error="Cancelled by user", message="Cancelled by user")
+                                return
 
                         batch_obj = batch_summarizer.anthropic_client.messages.batches.retrieve(batch_id)
                         status = batch_obj.processing_status
                         counts = batch_obj.request_counts
-                        sync_state["progress"] = f"{counts.succeeded}/{counts.succeeded + counts.processing + counts.errored}"
-                        sync_state["message"] = f"Anthropic batch {status}: {counts.succeeded} succeeded, {counts.processing} processing"
+                        _update_sync(
+                            progress=f"{counts.succeeded}/{counts.succeeded + counts.processing + counts.errored}",
+                            message=f"Anthropic batch {status}: {counts.succeeded} succeeded, {counts.processing} processing",
+                        )
 
                         if status == "ended":
                             break
                         if status in ("canceling", "canceled"):
-                            sync_state.update({"status": "error", "error": f"Batch {status}", "message": f"Batch {status}"})
+                            _update_sync(status="error", error=f"Batch {status}", message=f"Batch {status}")
                             return
 
                         time.sleep(poll_interval)
                         elapsed += poll_interval
                     else:
-                        sync_state.update({"status": "error", "error": f"Batch timed out after {max_wait}s", "message": f"Batch timed out after {max_wait}s"})
+                        _update_sync(status="error", error=f"Batch timed out after {max_wait}s", message=f"Batch timed out after {max_wait}s")
                         return
 
-                    sync_state.update({"status": "processing_results", "message": "Processing Anthropic batch results..."})
+                    _update_sync(status="processing_results", message="Processing Anthropic batch results...")
                     results = batch_summarizer._download_results_anthropic(batch_obj)
 
                     for custom_id, parsed in results.items():
@@ -258,53 +276,45 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
                                 key_topics=parsed["themes"],
                             )
 
-                    sync_state["message"] = f"Created {new_summaries} summaries from Anthropic batch"
+                    _update_sync(message=f"Created {new_summaries} summaries from Anthropic batch")
                 else:
                     # OpenAI batch path (default)
-                    sync_state["message"] = f"Submitting batch with {len(request_items)} requests..."
+                    _update_sync(message=f"Submitting batch with {len(request_items)} requests...")
                     batch_requests = batch_summarizer.build_batch_requests(request_items)
                     batch_id = batch_summarizer.submit_batch(batch_requests)
 
                     # Poll batch
-                    sync_state.update({"status": "polling_batch", "message": f"Polling batch {batch_id}..."})
+                    _update_sync(status="polling_batch", message=f"Polling batch {batch_id}...")
                     elapsed = 0
                     poll_interval = 30
                     max_wait = 3600
 
                     while elapsed < max_wait:
-                        if sync_state["cancel_requested"]:
-                            sync_state.update({"status": "error", "error": "Cancelled by user", "message": "Cancelled by user"})
-                            return
+                        with _sync_lock:
+                            if sync_state["cancel_requested"]:
+                                _update_sync(status="error", error="Cancelled by user", message="Cancelled by user")
+                                return
 
                         batch = batch_summarizer.client.batches.retrieve(batch_id)
                         status = batch.status
                         completed = batch.request_counts.completed if batch.request_counts else 0
                         total = batch.request_counts.total if batch.request_counts else 0
-                        sync_state["progress"] = f"{completed}/{total}"
-                        sync_state["message"] = f"Batch {status}: {completed}/{total} completed"
+                        _update_sync(progress=f"{completed}/{total}", message=f"Batch {status}: {completed}/{total} completed")
 
                         if status == "completed":
                             break
                         if status in ("failed", "expired", "cancelled"):
-                            sync_state.update({
-                                "status": "error",
-                                "error": f"Batch {status}",
-                                "message": f"Batch {status}",
-                            })
+                            _update_sync(status="error", error=f"Batch {status}", message=f"Batch {status}")
                             return
 
                         time.sleep(poll_interval)
                         elapsed += poll_interval
                     else:
-                        sync_state.update({
-                            "status": "error",
-                            "error": f"Batch timed out after {max_wait}s",
-                            "message": f"Batch timed out after {max_wait}s",
-                        })
+                        _update_sync(status="error", error=f"Batch timed out after {max_wait}s", message=f"Batch timed out after {max_wait}s")
                         return
 
                     # Process results
-                    sync_state.update({"status": "processing_results", "message": "Processing batch results..."})
+                    _update_sync(status="processing_results", message="Processing batch results...")
                     results = batch_summarizer.download_results(batch)
 
                     for custom_id, parsed in results.items():
@@ -328,24 +338,24 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
                                 key_topics=parsed["themes"],
                             )
 
-                    sync_state["message"] = f"Created {new_summaries} summaries from batch"
+                    _update_sync(message=f"Created {new_summaries} summaries from batch")
 
             except Exception as e:
-                sync_state.update({"status": "error", "error": f"Summarization failed: {e}", "message": f"Summarization failed: {e}"})
+                _update_sync(status="error", error=f"Summarization failed: {e}\n{traceback.format_exc()}", message=f"Summarization failed: {e}")
                 return
 
         # Done
-        sync_state.update({
-            "status": "done",
-            "message": "Sync completed successfully!",
-            "result": {"new_tweets": new_tweets, "new_summaries": new_summaries},
-        })
+        _update_sync(
+            status="done",
+            message="Sync completed successfully!",
+            result={"new_tweets": new_tweets, "new_summaries": new_summaries},
+        )
 
     except Exception as e:
-        sync_state.update({"status": "error", "error": str(e), "message": f"Unexpected error: {e}"})
+        _update_sync(status="error", error=f"Unexpected error: {e}\n{traceback.format_exc()}", message=f"Unexpected error: {e}")
 
     finally:
-        sync_state["running"] = False
+        _update_sync(running=False)
         root_logger.removeHandler(handler)
 
 
@@ -394,7 +404,7 @@ def tweets():
     if date_str:
         try:
             target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-        except:
+        except (ValueError, TypeError):
             pass
 
     tweets = db.get_tweets(
@@ -454,7 +464,7 @@ def api_tweets():
     if date_str:
         try:
             target_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-        except:
+        except (ValueError, TypeError):
             pass
 
     tweets = db.get_tweets(
@@ -614,8 +624,9 @@ def api_settings_post():
 @app.route("/api/sync/start", methods=["POST"])
 def api_sync_start():
     """Start a sync job in the background."""
-    if sync_state["running"]:
-        return jsonify({"error": "A sync job is already running"}), 409
+    with _sync_lock:
+        if sync_state["running"]:
+            return jsonify({"error": "A sync job is already running"}), 409
 
     data = request.json or {}
     do_scrape = data.get("scrape", False)
@@ -639,26 +650,30 @@ def api_sync_start():
 @app.route("/api/sync/status")
 def api_sync_status():
     """Return current sync state."""
-    return jsonify({
-        "running": sync_state["running"],
-        "phase": sync_state["phase"],
-        "status": sync_state["status"],
-        "message": sync_state["message"],
-        "progress": sync_state["progress"],
-        "error": sync_state["error"],
-        "log": sync_state["log"][-50:],
-        "result": sync_state["result"],
-    })
+    with _sync_lock:
+        snapshot = {
+            "running": sync_state["running"],
+            "phase": sync_state["phase"],
+            "status": sync_state["status"],
+            "message": sync_state["message"],
+            "progress": sync_state["progress"],
+            "error": sync_state["error"],
+            "log": sync_state["log"][-50:],
+            "result": sync_state["result"],
+        }
+    return jsonify(snapshot)
 
 
 @app.route("/api/sync/cancel", methods=["POST"])
 def api_sync_cancel():
     """Request cancellation of the current sync job (best-effort)."""
-    if not sync_state["running"]:
-        return jsonify({"error": "No sync job is running"}), 400
-    sync_state["cancel_requested"] = True
+    with _sync_lock:
+        if not sync_state["running"]:
+            return jsonify({"error": "No sync job is running"}), 400
+        sync_state["cancel_requested"] = True
     return jsonify({"status": "cancel_requested"})
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    port = int(os.getenv("FLASK_PORT", "5151"))
+    app.run(debug=True, port=port)

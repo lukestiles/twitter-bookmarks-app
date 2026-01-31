@@ -15,11 +15,12 @@ saved content. Use uv for dependency management.
 ## Tech Stack
 
 - Python 3.11+
-- Flask (web framework)
+- Flask (web framework, port 5151)
 - SQLAlchemy (ORM over SQLite)
 - Playwright (browser automation for scraping Twitter)
-- OpenAI API (summarization and chat)
-- Tailwind CSS via CDN (styling, no build step)
+- OpenAI / Anthropic / Ollama (summarization and chat, configurable)
+- Electron (desktop shell, spawns Flask as child process)
+- Tailwind CSS (pre-built local file, no CDN)
 - Vanilla JavaScript (no React/Vue/etc)
 
 ## Project Structure
@@ -29,35 +30,46 @@ twitter-bookmarks-app/
 ├── sync.py             # CLI sync script (cron-ready) with argparse
 ├── pyproject.toml      # uv project config
 ├── .env.example        # Template for environment variables
+├── tailwind.config.js  # Tailwind CSS build config
 ├── src/
 │   ├── __init__.py
 │   ├── database.py     # SQLAlchemy models and Database class
 │   ├── scraper.py      # Playwright-based Twitter scraper
-│   └── summarizer.py   # OpenAI summarization (sync + batch) and chat
+│   └── summarizer.py   # AI summarization (sync + batch) and chat
 ├── templates/
-│   ├── base.html       # Shared layout with nav bar (Tailwind)
-│   ├── index.html      # Dashboard
+│   ├── base.html       # Shared layout with nav bar and settings modal
+│   ├── dashboard.html  # Dashboard with stats and sync controls
 │   ├── tweets.html     # Tweet browser with filters
 │   ├── summaries.html  # Daily + folder summaries
-│   ├── chat.html       # Chat interface
-│   ├── search.html     # Full-text search
-│   └── sync.html       # Sync control panel with live status
+│   └── chat.html       # Chat interface (home page)
+├── static/
+│   └── tailwind.min.css # Pre-built Tailwind CSS
+├── electron/
+│   ├── main.js         # Electron main process (spawns Flask)
+│   ├── preload.js      # Context bridge for IPC
+│   └── package.json    # Electron deps + build config
+├── build/
+│   ├── build-python.sh   # PyInstaller bundle
+│   └── build-electron.sh # Full production build
 ├── data/               # SQLite DB (created at runtime)
 └── browser_data/       # Playwright session (created at first login)
 
 ## Environment Variables (.env.example)
 
 OPENAI_API_KEY=your_openai_api_key
+# ANTHROPIC_API_KEY=sk-ant-your-key-here
+# OLLAMA_BASE_URL=http://localhost:11434/v1
 TWITTER_USERNAME=your_twitter_username
 TWITTER_PASSWORD=your_twitter_password
 FLASK_SECRET_KEY=change-this-in-production
+FLASK_PORT=5151
 DATABASE_PATH=./data/bookmarks.db
 BROWSER_DATA_DIR=./browser_data
 SUMMARIZER_MODEL=gpt-4.1-nano
 
 ## Module 1: Database (src/database.py)
 
-Use SQLAlchemy with SQLite. Define three models:
+Use SQLAlchemy with SQLite. Define five models:
 
 ### TweetModel
 - tweet_id: String(50), primary key (Twitter's ID)
@@ -92,8 +104,20 @@ Use SQLAlchemy with SQLite. Define three models:
 - created_at: DateTime
 - updated_at: DateTime
 
+### Setting
+- key: String(100), primary key
+- value: Text
+- updated_at: DateTime
+
+### ChatMessage
+- id: String(50), primary key (UUID)
+- session_id: String(100), indexed
+- role: String(20) ("user", "assistant", "system")
+- content: Text
+- created_at: DateTime
+
 ### Database class methods:
-- __init__(db_path): Create engine, session factory, auto-create tables
+- __init__(db_path): Create engine, session factory, auto-create only missing tables
 - get_all_tweet_ids() -> set: For deduplication
 - add_tweets(tweets: list[dict]) -> int: Insert with duplicate skip, return count added
 - get_tweets(folder, start_date, end_date, limit, offset) -> list[dict]: Paginated with filters
@@ -109,6 +133,12 @@ Use SQLAlchemy with SQLite. Define three models:
 - get_daily_summaries(limit) -> list[dict]
 - get_folder_summaries(folder, limit) -> list[dict]
 - get_context_for_chat(limit) -> str: Format recent tweets as "@user: content" for LLM
+- save_chat_message(session_id, role, content): Persist chat message
+- get_chat_history(session_id, limit=20) -> list[dict]: Load messages chronologically
+- get_chat_sessions(limit=20) -> list[dict]: Distinct sessions with last message time
+- delete_chat_session(session_id): Delete all messages for a session
+- get_setting(key) / set_setting(key, value) / delete_setting(key): Key-value config
+- get_provider_config(purpose) -> dict: Resolve provider config (DB → env → defaults)
 
 ## Module 2: Scraper (src/scraper.py)
 
@@ -158,11 +188,12 @@ scrape_bookmarks(folder_id, folder_name, max_tweets=500, existing_ids=None):
   - Return list of Tweet objects
 
 run(username, password, existing_ids):
-  - Setup browser, login if needed
-  - Get bookmark folders
-  - Scrape all folders
-  - Close browser
-  - Return all tweets
+  Three-phase approach (login visible, scrape headless):
+  1. Probe: launch browser, navigate to bookmarks, check _needs_login(), close browser
+  2. Login (if needed): reopen browser with headless=False, navigate to /login,
+     complete login, close browser
+  3. Scrape: reopen browser with headless=True, call scrape_all_folders(), close browser
+  This ensures the user only sees a browser window during login, never during scraping.
 
 ## Module 3: Summarizer (src/summarizer.py)
 
@@ -193,13 +224,16 @@ Truncate each tweet to 280 chars in the prompt to manage token usage.
   return {custom_id: {"summary": ..., "themes": [...]}}
 
 ### ChatAssistant class
-- Constructor: OpenAI client
-- conversation_history: list (keep last 20 messages)
+- Constructor: provider_config (dict with provider, api_key, model, base_url),
+  db (Database instance), session_id (str)
+- On init: load existing conversation_history from db.get_chat_history(session_id)
+- conversation_history: list (keep last 20 messages, persisted to DB)
 - chat(user_message, tweets_context, summaries_context) -> str:
   System prompt includes recent tweets + summaries as context.
   Instructs assistant to help with querying, brainstorming, pattern analysis.
-  Model: gpt-4.1-mini, max_tokens: 2000
-- reset_conversation(): Clear history
+  Persists both user and assistant messages via db.save_chat_message().
+  Supports OpenAI, Anthropic, and Ollama providers.
+- reset_conversation(): Call db.delete_chat_session() + clear in-memory list
 
 ## Module 4: Sync Script (sync.py)
 
@@ -262,13 +296,11 @@ Runs in background thread. Steps:
 6. On error: set status "error" with message
 7. Finally: set running=False, remove log handler
 
-### Page routes (6 total)
-- GET / → index.html (stats, folders, recent summaries, recent tweets)
+### Page routes (4 total)
+- GET / → chat.html (home page, chat interface)
 - GET /tweets → tweets.html (paginated, filterable by folder and date)
 - GET /summaries → summaries.html (daily + folder, filterable)
-- GET /chat → chat.html
-- GET /search → search.html
-- GET /sync → sync.html
+- GET /dashboard → dashboard.html (stats, folders, recent content, sync controls)
 
 ### API routes (10 total)
 - GET /api/tweets (folder, date, limit, offset filters)
@@ -285,17 +317,29 @@ Runs in background thread. Steps:
 ## Module 6: Templates (Tailwind CSS + vanilla JS)
 
 ### base.html
-- Tailwind via CDN script tag
-- Nav bar: logo + "Bookmarks" text, links to Dashboard, Tweets, Summaries, Chat, Search, Sync
+- Tailwind via local pre-built CSS: <link rel="stylesheet" href="/static/tailwind.min.css">
+- Nav bar: logo + "Bookmarks" text, links to Chat, Summaries, Tweets, Dashboard
 - Active state: bg-gray-100 on current page link
+- Settings gear icon → modal for configuring AI provider, API keys, model
 - Main content area (max-w-7xl, padded)
 - Footer
 - {% block content %} and {% block scripts %} extension points
 
-### index.html (Dashboard)
-- 4 stat cards (total bookmarks, folders, summaries count, chat link)
+### dashboard.html
+- 3 stat cards (total bookmarks, folders, summaries count)
 - Folder chips (link to /tweets?folder=X)
 - Two-column grid: recent summaries (left) + recent tweets (right)
+- Sync controls: 3 action cards (Scrape, Batch Summarize, Full Sync)
+  - Each card: icon, title, description, button. Buttons disabled while running.
+  - Always scrapes headless (no "Show browser" option)
+- Status panel (hidden until job starts):
+  - Header with "Status" title + color-coded status pill + cancel button
+  - Progress bar with completed/total text (visible during batch polling)
+  - Status message line
+  - Log viewer: dark background (bg-gray-900), monospace green text, scrollable
+- Result panel (visible on completion):
+  - Two stat boxes: new tweets (blue) + new summaries (purple)
+  - Links to /tweets and /summaries
 
 ### tweets.html
 - Folder and date dropdown filters (auto-submit on change)
@@ -318,35 +362,14 @@ Runs in background thread. Steps:
 - JS: sendMessage() via POST /api/chat, formatResponse() for basic markdown,
   escapeHtml() for user input, resetChat() via POST /api/chat/reset
 
-### search.html
-- Large search input, auto-focus
-- Results as tweet cards (same style as tweets page)
-- Result count display
-
-### sync.html
-- Header: "Sync & Import" title
-- 3 action cards in a row:
-  - Scrape Bookmarks (blue, download icon)
-  - Batch Summarize (purple, lightbulb icon)
-  - Full Sync (green, refresh icon)
-- Each card: icon, title, description, button. Buttons disabled while running.
-- Options row: "Show browser window" checkbox with helper text
-- Status panel (hidden until job starts):
-  - Header with "Status" title + color-coded status pill + cancel button
-  - Progress bar with completed/total text (visible during batch polling)
-  - Status message line
-  - Log viewer: dark background (bg-gray-900), monospace green text, scrollable, last 50 lines
-- Result panel (visible on completion):
-  - Two stat boxes: new tweets (blue) + new summaries (purple)
-  - Links to /tweets and /summaries
-- JS:
-  - startSync(action): POST /api/sync/start with scrape/summarize/headless flags
-  - pollStatus(): GET /api/sync/status, update all DOM elements, setTimeout 2s if running
-  - cancelSync(): POST /api/sync/cancel
-  - On page load: pollStatus() once to pick up in-progress jobs
-  - setButtonsDisabled(bool): Toggle all 3 action buttons
-  - updateStatusPill(status): Map status to color + label
-  - updateProgress(progress): Parse "X/Y", calculate percentage, update bar width
+### Sync JS (in dashboard.html)
+- startSync(action): POST /api/sync/start with scrape/summarize flags, headless always true
+- pollStatus(): GET /api/sync/status, update all DOM elements, setTimeout 2s if running
+- cancelSync(): POST /api/sync/cancel
+- On page load: pollStatus() once to pick up in-progress jobs
+- setButtonsDisabled(bool): Toggle all 3 action buttons
+- updateStatusPill(status): Map status to color + label
+- updateProgress(progress): Parse "X/Y", calculate percentage, update bar width
 
 ## Implementation Order
 
@@ -377,6 +400,8 @@ Build in this order, testing each module before moving on:
 - Batch custom IDs: "daily__YYYY-MM-DD" and "folder__NAME__YYYY-MM-DD" for mapping results
 - Log capture: SyncLogHandler on root logger captures all module logs for the web UI
 - Session persistence: Playwright persistent context in browser_data/ directory
+- Three-phase scraping: probe login → visible login if needed → headless scrape
+- Chat persistence: Messages stored in ChatMessage table, survive app restarts
 - Chat context: Include both recent tweets and recent summaries in the system prompt
 - Error handling: Batch fallback to synchronous, 3-consecutive-failure abort, cancel flag
 ```

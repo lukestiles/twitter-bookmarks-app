@@ -4,6 +4,7 @@ Supports bookmark folders and handles pagination.
 """
 
 import os
+import sys
 import json
 import time
 import re
@@ -42,9 +43,14 @@ class TwitterBookmarksScraper:
         """Initialize browser with persistent context for session reuse."""
         os.makedirs(self.browser_data_dir, exist_ok=True)
 
+        headless = self.headless
+        if not headless and sys.platform == "linux" and not os.environ.get("DISPLAY"):
+            print("No DISPLAY found — forcing headless mode")
+            headless = True
+
         self.browser = playwright.chromium.launch_persistent_context(
             self.browser_data_dir,
-            headless=self.headless,
+            headless=headless,
             viewport={"width": 1280, "height": 900},
             user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                        "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -64,7 +70,7 @@ class TwitterBookmarksScraper:
                 '[data-testid="tweet"], input[autocomplete="username"]',
                 timeout=15000
             )
-        except:
+        except Exception:
             pass
         login_input = self.page.query_selector('input[autocomplete="username"]')
         return login_input is not None
@@ -87,7 +93,7 @@ class TwitterBookmarksScraper:
             username_input = self.page.wait_for_selector('input[autocomplete="username"]', timeout=10000)
             username_input.click()
             time.sleep(0.5)
-            username_input.type(username, delay=50)
+            username_input.fill(username)
             time.sleep(1)
             self.page.click('text="Next"')
             time.sleep(3)
@@ -97,18 +103,18 @@ class TwitterBookmarksScraper:
                 verify_input = self.page.wait_for_selector('input[data-testid="ocfEnterTextTextInput"]', timeout=3000)
                 verify_input.click()
                 time.sleep(0.5)
-                verify_input.type(username, delay=50)
+                verify_input.fill(username)
                 time.sleep(1)
                 self.page.click('text="Next"')
                 time.sleep(3)
-            except:
+            except Exception:
                 pass
 
             # Enter password
             password_input = self.page.wait_for_selector('input[type="password"]', timeout=10000)
             password_input.click()
             time.sleep(0.5)
-            password_input.type(password, delay=50)
+            password_input.fill(password)
             time.sleep(1)
             self.page.click('text="Log in"')
             time.sleep(5)
@@ -302,24 +308,47 @@ class TwitterBookmarksScraper:
 
     def run(self, username: str = None, password: str = None,
             existing_ids: set = None) -> list[Tweet]:
-        """Main entry point for scraping."""
+        """Main entry point for scraping.
+
+        If headless=False, opens a visible browser only for login, then
+        closes it and reopens headless for the actual scraping.
+        """
         with sync_playwright() as playwright:
+            # First pass: check if login is needed
             self._setup_browser(playwright)
+            try:
+                self.page.goto("https://x.com/i/bookmarks", wait_until="domcontentloaded")
+                time.sleep(3)
+                needs_login = self._needs_login()
+            finally:
+                self.browser.close()
 
-            # Check if we need to login
-            self.page.goto("https://x.com/i/bookmarks", wait_until="domcontentloaded")
-            time.sleep(3)
-
-            if self._needs_login():
+            if needs_login:
                 if not username or not password:
                     raise ValueError("Not logged in and no credentials provided")
-                if not self.login(username, password):
-                    raise RuntimeError("Login failed")
+                # Open visible browser for login
+                saved_headless = self.headless
+                self.headless = False
+                self._setup_browser(playwright)
+                try:
+                    self.page.goto("https://x.com/login", wait_until="domcontentloaded")
+                    time.sleep(3)
+                    if not self.login(username, password):
+                        raise RuntimeError("Login failed")
+                finally:
+                    self.browser.close()
+                    self.headless = saved_headless
 
-            tweets = self.scrape_all_folders(existing_ids=existing_ids)
-            self.browser.close()
-
-            return tweets
+            # Scrape headless (session cookies are persisted on disk)
+            saved_headless = self.headless
+            self.headless = True
+            self._setup_browser(playwright)
+            try:
+                tweets = self.scrape_all_folders(existing_ids=existing_ids)
+                return tweets
+            finally:
+                self.browser.close()
+                self.headless = saved_headless
 
 
 if __name__ == "__main__":

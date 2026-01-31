@@ -5,8 +5,9 @@ SQLite database layer for storing tweets and summaries.
 import os
 from datetime import datetime, date
 from typing import Optional
-from sqlalchemy import create_engine, Column, String, Text, DateTime, Date, JSON, ForeignKey, Index
+from sqlalchemy import create_engine, Column, String, Text, DateTime, Date, JSON, ForeignKey, Index, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
 Base = declarative_base()
@@ -90,6 +91,17 @@ class FolderSummary(Base):
         }
 
 
+class ChatMessage(Base):
+    """Persisted chat message for conversation history."""
+    __tablename__ = "chat_messages"
+
+    id = Column(String(50), primary_key=True)
+    session_id = Column(String(100), nullable=False, index=True)
+    role = Column(String(20), nullable=False)  # "user", "assistant", "system"
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class Setting(Base):
     """Key-value settings store."""
     __tablename__ = "settings"
@@ -104,8 +116,13 @@ class Database:
 
     def __init__(self, db_path: str = "./data/bookmarks.db"):
         os.makedirs(os.path.dirname(db_path) if os.path.dirname(db_path) else ".", exist_ok=True)
-        self.engine = create_engine(f"sqlite:///{db_path}", echo=False)
-        Base.metadata.create_all(self.engine)
+        self.engine = create_engine(f"sqlite:///{db_path}", echo=False, poolclass=NullPool)
+        # Only create tables that don't already exist
+        existing = set(inspect(self.engine).get_table_names())
+        tables_to_create = [
+            t for t in Base.metadata.sorted_tables if t.name not in existing
+        ]
+        Base.metadata.create_all(self.engine, tables=tables_to_create)
         self.Session = sessionmaker(bind=self.engine)
 
     def get_session(self):
@@ -135,7 +152,7 @@ class Database:
                     try:
                         timestamp = datetime.fromisoformat(tweet_data["timestamp"].replace("Z", "+00:00"))
                         tweet_date = timestamp.date()
-                    except:
+                    except (ValueError, TypeError):
                         pass
 
                 tweet = TweetModel(
@@ -367,6 +384,56 @@ class Database:
         with self.get_session() as session:
             settings = session.query(Setting).all()
             return {s.key: s.value for s in settings}
+
+    # Chat message operations
+    def save_chat_message(self, session_id: str, role: str, content: str) -> None:
+        """Persist a chat message."""
+        import uuid
+        with self.get_session() as session:
+            msg = ChatMessage(
+                id=str(uuid.uuid4()),
+                session_id=session_id,
+                role=role,
+                content=content,
+            )
+            session.add(msg)
+            session.commit()
+
+    def get_chat_history(self, session_id: str, limit: int = 20) -> list[dict]:
+        """Return messages for a session in chronological order."""
+        with self.get_session() as session:
+            msgs = (
+                session.query(ChatMessage)
+                .filter(ChatMessage.session_id == session_id)
+                .order_by(ChatMessage.created_at.asc())
+                .limit(limit)
+                .all()
+            )
+            return [{"role": m.role, "content": m.content} for m in msgs]
+
+    def get_chat_sessions(self, limit: int = 20) -> list[dict]:
+        """Return distinct session IDs with latest message timestamp."""
+        with self.get_session() as session:
+            rows = (
+                session.query(
+                    ChatMessage.session_id,
+                    func.max(ChatMessage.created_at).label("last_message"),
+                )
+                .group_by(ChatMessage.session_id)
+                .order_by(func.max(ChatMessage.created_at).desc())
+                .limit(limit)
+                .all()
+            )
+            return [
+                {"session_id": r.session_id, "last_message": r.last_message.isoformat() if r.last_message else None}
+                for r in rows
+            ]
+
+    def delete_chat_session(self, session_id: str) -> None:
+        """Delete all messages for a chat session."""
+        with self.get_session() as session:
+            session.query(ChatMessage).filter(ChatMessage.session_id == session_id).delete()
+            session.commit()
 
     def get_provider_config(self, purpose: str) -> dict:
         """Resolve provider config for a given purpose ('summary' or 'chat').

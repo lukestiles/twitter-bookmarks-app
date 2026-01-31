@@ -3,7 +3,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 dist/
-build/
+build/output/
 
 # Virtual environment
 .venv/
@@ -23,6 +23,11 @@ sync.log
 
 # OS
 .DS_Store
+
+# Electron
+electron/node_modules/
+electron/dist/
+electron/resources/python-backend/
 
 # Claude
 .claude/
