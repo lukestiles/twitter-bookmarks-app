@@ -42,8 +42,8 @@
                     </svg>
                 </div>
                 <div class="ml-4">
-                    <p class="text-sm font-medium text-gray-500">Summaries</p>
-                    <p id="stat-summaries" class="text-2xl font-semibold text-gray-900">{{ summary_count }}</p>
+                    <p class="text-sm font-medium text-gray-500">Days Summarized</p>
+                    <p id="stat-summaries" class="text-2xl font-semibold text-gray-900">{{ summary_count }} / {{ dates_count }}</p>
                 </div>
             </div>
         </div>
@@ -158,7 +158,7 @@
                     </div>
                     <h3 class="text-base font-semibold text-gray-900">Batch Summarize</h3>
                 </div>
-                <p class="text-sm text-gray-500 mb-4">Generate AI summaries for unsummarized tweets via Batch API.</p>
+                <p class="text-sm text-gray-500 mb-4">Generate AI daily summaries for days with new bookmarks.</p>
                 <button onclick="startSync('summarize')" id="btn-summarize"
                         class="w-full px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium">
                     Run Summarize
@@ -254,8 +254,8 @@ async function refreshStats() {
         const stats = await res.json();
         document.getElementById('stat-bookmarks').textContent = stats.tweet_count;
         document.getElementById('stat-folders').textContent = stats.folder_count;
-        if (stats.summary_count !== undefined) {
-            document.getElementById('stat-summaries').textContent = stats.summary_count;
+        if (stats.summary_count !== undefined && stats.dates_count !== undefined) {
+            document.getElementById('stat-summaries').textContent = stats.summary_count + ' / ' + stats.dates_count;
         }
     } catch (e) {}
 }

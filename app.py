@@ -425,6 +425,7 @@ def dashboard():
     tweet_count = db.get_tweet_count()
     folders = db.get_folders()
     summary_count = db.get_daily_summary_count()
+    dates_count = len(db.get_dates_with_tweets())
     recent_summaries = db.get_daily_summaries(limit=5)
     recent_tweets = db.get_tweets(limit=10)
 
@@ -435,6 +436,7 @@ def dashboard():
                            tweet_count=tweet_count,
                            folders=folders,
                            summary_count=summary_count,
+                           dates_count=dates_count,
                            recent_summaries=recent_summaries,
                            recent_tweets=recent_tweets,
                            has_session=has_session)
