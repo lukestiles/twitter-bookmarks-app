@@ -76,30 +76,7 @@ def test_dashboard_populated_shows_recent_tweets(seeded_client):
     assert "@user" in html
 
 
-# ── Session Detection ────────────────────────────────────────
-
-
-def test_no_session_checkbox_checked(app_client, browser_data_dir):
-    """No Cookies file exists → checkbox should have 'checked'."""
-    html = app_client.get("/dashboard").data.decode()
-    assert 'id="show-browser"' in html
-    assert "checked" in html
-
-
-def test_has_session_checkbox_unchecked(app_client, browser_data_dir):
-    """Cookies file present → checkbox should NOT have 'checked'."""
-    cookies_dir = browser_data_dir / "Default"
-    cookies_dir.mkdir(parents=True)
-    (cookies_dir / "Cookies").write_text("")
-
-    html = app_client.get("/dashboard").data.decode()
-    # The checkbox line should not contain 'checked'
-    for line in html.splitlines():
-        if 'id="show-browser"' in line:
-            assert "checked" not in line
-            break
-    else:
-        raise AssertionError("show-browser checkbox not found")
+# ── Show-Browser Checkbox Removed ────────────────────────────
 
 
 # ── Template Structure / Layout Changes ──────────────────────
@@ -133,7 +110,56 @@ def test_recent_content_before_sync_controls(app_client):
     assert bookmarks_pos < sync_pos
 
 
-def test_show_browser_checkbox_present(app_client):
+def test_show_browser_checkbox_removed(app_client):
+    """'Show browser' checkbox was removed; scraping is always headless."""
     html = app_client.get("/dashboard").data.decode()
-    assert 'id="show-browser"' in html
-    assert "Show browser window" in html
+    assert 'id="show-browser"' not in html
+    assert "Show browser window" not in html
+
+
+# ── Fixed Nav Bar ───────────────────────────────────────────
+
+
+def test_nav_is_fixed(app_client):
+    """Nav bar should be fixed at the top of the viewport."""
+    html = app_client.get("/dashboard").data.decode()
+    assert "fixed" in html
+    assert "z-30" in html
+
+
+def test_main_has_top_padding(app_client):
+    """Main content should have padding to clear the fixed nav."""
+    html = app_client.get("/dashboard").data.decode()
+    assert "pt-24" in html
+
+
+# ── Stat Card IDs (for live updates) ────────────────────────
+
+
+def test_stat_cards_have_ids(app_client):
+    """Stat cards should have IDs so JS can update counts live."""
+    html = app_client.get("/dashboard").data.decode()
+    assert 'id="stat-bookmarks"' in html
+    assert 'id="stat-folders"' in html
+    assert 'id="stat-summaries"' in html
+
+
+# ── Dashboard JS Features ───────────────────────────────────
+
+
+def test_dashboard_js_has_refresh_stats(app_client):
+    """Dashboard JS should include the refreshStats function."""
+    html = app_client.get("/dashboard").data.decode()
+    assert "refreshStats" in html
+
+
+def test_dashboard_js_has_visibility_listener(app_client):
+    """Dashboard should resume polling on visibility change (wake from sleep)."""
+    html = app_client.get("/dashboard").data.decode()
+    assert "visibilitychange" in html
+
+
+def test_sync_always_headless(app_client):
+    """The startSync JS should always pass headless: true."""
+    html = app_client.get("/dashboard").data.decode()
+    assert "headless: true" in html

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const net = require('net');
@@ -76,6 +76,7 @@ function spawnPython() {
     cwd,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',  // own process group on Unix
   });
 
   pythonProcess.stdout.on('data', (data) => {
@@ -93,6 +94,14 @@ function spawnPython() {
   pythonProcess.on('exit', (code, signal) => {
     console.log(`[electron] Python process exited: code=${code} signal=${signal}`);
     pythonProcess = null;
+    // Show error dialog if the exit was unexpected (not triggered by app quit)
+    if (code !== 0 && code !== null && !app.isQuitting) {
+      dialog.showErrorBox(
+        'Backend Error',
+        `The Python backend crashed (exit code ${code}). The app will close.`
+      );
+      app.quit();
+    }
   });
 }
 
@@ -103,7 +112,13 @@ function killPython() {
     // On Windows, spawn taskkill to ensure the process tree is killed
     spawn('taskkill', ['/pid', String(pythonProcess.pid), '/f', '/t']);
   } else {
-    pythonProcess.kill('SIGTERM');
+    // Kill the entire process group (includes spawned Chromium etc.)
+    try {
+      process.kill(-pythonProcess.pid, 'SIGTERM');
+    } catch (e) {
+      // Fallback if process group kill fails
+      try { pythonProcess.kill('SIGTERM'); } catch (_) {}
+    }
   }
   pythonProcess = null;
 }
@@ -257,7 +272,9 @@ app.on('window-all-closed', () => {
   }
 });
 
+app.isQuitting = false;
 app.on('before-quit', () => {
+  app.isQuitting = true;
   killPython();
 });
 

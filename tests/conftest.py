@@ -47,6 +47,7 @@ def _seed(db):
             "folder": "Tech" if i <= 3 else "Science",
             "url": f"https://twitter.com/user{i}/status/t{i}",
             "media_urls": [],
+            "scraped_at": f"2025-01-{10 + i:02d}T12:00:00Z",
         }
         for i in range(1, 6)
     ]

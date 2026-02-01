@@ -12,8 +12,8 @@
     "build:linux": "electron-builder --linux"
   },
   "devDependencies": {
-    "electron": "^33.0.0",
-    "electron-builder": "^25.0.0",
+    "electron": "^35.7.5",
+    "electron-builder": "^26.7.0",
     "tailwindcss": "^3.4.19"
   },
   "build": {
@@ -30,7 +30,7 @@
     ],
     "mac": {
       "category": "public.app-category.productivity",
-      "icon": "icons/icon.icns",
+      "icon": "icons/icon.png",
       "target": [
         "dmg"
       ]

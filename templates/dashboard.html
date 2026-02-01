@@ -15,7 +15,7 @@
                 </div>
                 <div class="ml-4">
                     <p class="text-sm font-medium text-gray-500">Total Bookmarks</p>
-                    <p class="text-2xl font-semibold text-gray-900">{{ tweet_count }}</p>
+                    <p id="stat-bookmarks" class="text-2xl font-semibold text-gray-900">{{ tweet_count }}</p>
                 </div>
             </div>
         </div>
@@ -29,7 +29,7 @@
                 </div>
                 <div class="ml-4">
                     <p class="text-sm font-medium text-gray-500">Folders</p>
-                    <p class="text-2xl font-semibold text-gray-900">{{ folders|length }}</p>
+                    <p id="stat-folders" class="text-2xl font-semibold text-gray-900">{{ folders|length }}</p>
                 </div>
             </div>
         </div>
@@ -43,7 +43,7 @@
                 </div>
                 <div class="ml-4">
                     <p class="text-sm font-medium text-gray-500">Summaries</p>
-                    <p class="text-2xl font-semibold text-gray-900">{{ recent_summaries|length }}</p>
+                    <p id="stat-summaries" class="text-2xl font-semibold text-gray-900">{{ summary_count }}</p>
                 </div>
             </div>
         </div>
@@ -248,6 +248,18 @@
 const actionButtons = ['btn-scrape', 'btn-summarize', 'btn-full'];
 let polling = false;
 
+async function refreshStats() {
+    try {
+        const res = await fetch('/api/stats');
+        const stats = await res.json();
+        document.getElementById('stat-bookmarks').textContent = stats.tweet_count;
+        document.getElementById('stat-folders').textContent = stats.folder_count;
+        if (stats.summary_count !== undefined) {
+            document.getElementById('stat-summaries').textContent = stats.summary_count;
+        }
+    } catch (e) {}
+}
+
 function setButtonsDisabled(disabled) {
     actionButtons.forEach(id => {
         document.getElementById(id).disabled = disabled;
@@ -373,6 +385,11 @@ async function pollStatus() {
             document.getElementById('result-summaries').textContent = data.result.new_summaries || 0;
         }
 
+        // Refresh stats while running or when just finished
+        if (data.running || data.status === 'done') {
+            refreshStats();
+        }
+
         if (data.running) {
             setTimeout(pollStatus, 2000);
         } else {
@@ -391,6 +408,13 @@ async function cancelSync() {
         console.error('Cancel error:', err);
     }
 }
+
+// Resume polling when page becomes visible (wake from sleep, tab switch)
+document.addEventListener('visibilitychange', function() {
+    if (!document.hidden && !polling) {
+        pollStatus();
+    }
+});
 
 // On page load, check for in-progress job
 pollStatus();
