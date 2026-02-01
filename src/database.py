@@ -3,7 +3,7 @@ SQLite database layer for storing tweets and summaries.
 """
 
 import os
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 from typing import Optional
 from sqlalchemy import create_engine, Column, String, Text, DateTime, Date, JSON, ForeignKey, Index, inspect
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
@@ -11,6 +11,10 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.sql import func
 
 Base = declarative_base()
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
 
 
 class TweetModel(Base):
@@ -25,8 +29,8 @@ class TweetModel(Base):
     folder = Column(String(200), nullable=False, index=True)
     url = Column(String(500))
     media_urls = Column(JSON, default=list)
-    scraped_at = Column(DateTime, default=datetime.utcnow)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    scraped_at = Column(DateTime, default=_utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
     # For efficient date-based queries
     tweet_date = Column(Date, index=True)
@@ -54,8 +58,8 @@ class DailySummary(Base):
     tweet_count = Column(String(10))
     summary = Column(Text)
     key_themes = Column(JSON, default=list)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
     def to_dict(self):
         return {
@@ -77,8 +81,8 @@ class FolderSummary(Base):
     tweet_count = Column(String(10))
     summary = Column(Text)
     key_topics = Column(JSON, default=list)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
     def to_dict(self):
         return {
@@ -99,7 +103,7 @@ class ChatMessage(Base):
     session_id = Column(String(100), nullable=False, index=True)
     role = Column(String(20), nullable=False)  # "user", "assistant", "system"
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utcnow)
 
 
 class Setting(Base):
@@ -108,7 +112,7 @@ class Setting(Base):
 
     key = Column(String(100), primary_key=True)
     value = Column(Text, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 
 class Database:
@@ -165,7 +169,7 @@ class Database:
                     folder=tweet_data["folder"],
                     url=tweet_data["url"],
                     media_urls=tweet_data.get("media_urls", []),
-                    scraped_at=datetime.fromisoformat(tweet_data["scraped_at"]) if tweet_data.get("scraped_at") else datetime.utcnow()
+                    scraped_at=datetime.fromisoformat(tweet_data["scraped_at"]) if tweet_data.get("scraped_at") else _utcnow()
                 )
                 session.add(tweet)
                 new_count += 1
@@ -225,9 +229,11 @@ class Database:
 
     def search_tweets(self, query: str, limit: int = 50) -> list[dict]:
         """Full-text search in tweet content."""
+        # Escape LIKE wildcards so % and _ are treated as literal characters
+        escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         with self.get_session() as session:
             tweets = session.query(TweetModel).filter(
-                TweetModel.content.ilike(f"%{query}%")
+                TweetModel.content.ilike(f"%{escaped}%", escape="\\")
             ).order_by(TweetModel.timestamp.desc()).limit(limit).all()
             return [t.to_dict() for t in tweets]
 
@@ -254,7 +260,7 @@ class Database:
                 existing.summary = summary
                 existing.tweet_count = str(tweet_count)
                 existing.key_themes = key_themes
-                existing.updated_at = datetime.utcnow()
+                existing.updated_at = _utcnow()
             else:
                 new_summary = DailySummary(
                     id=summary_id,
@@ -278,7 +284,7 @@ class Database:
                 existing.summary = summary
                 existing.tweet_count = str(tweet_count)
                 existing.key_topics = key_topics
-                existing.updated_at = datetime.utcnow()
+                existing.updated_at = _utcnow()
             else:
                 new_summary = FolderSummary(
                     id=summary_id,
@@ -291,6 +297,11 @@ class Database:
                 session.add(new_summary)
 
             session.commit()
+
+    def get_daily_summary_count(self) -> int:
+        """Get total daily summary count."""
+        with self.get_session() as session:
+            return session.query(DailySummary).count()
 
     def get_daily_summaries(self, limit: int = 30) -> list[dict]:
         """Get recent daily summaries."""
@@ -347,6 +358,19 @@ class Database:
             summary_dates = set(r[0] for r in session.query(DailySummary.summary_date).all())
             return sorted(tweet_dates - summary_dates, reverse=True)
 
+    def get_stale_summary_dates(self) -> list[date]:
+        """Get dates that have a summary but also have tweets scraped after it."""
+        with self.get_session() as session:
+            from sqlalchemy import func as sa_func
+            rows = (
+                session.query(DailySummary.summary_date)
+                .join(TweetModel, TweetModel.tweet_date == DailySummary.summary_date)
+                .group_by(DailySummary.summary_date, DailySummary.updated_at)
+                .having(sa_func.max(TweetModel.scraped_at) > DailySummary.updated_at)
+                .all()
+            )
+            return sorted({r[0] for r in rows}, reverse=True)
+
     def get_context_for_chat(self, limit: int = 50) -> str:
         """Get recent tweets as context for chat."""
         tweets = self.get_tweets(limit=limit)
@@ -368,7 +392,7 @@ class Database:
             existing = session.query(Setting).filter(Setting.key == key).first()
             if existing:
                 existing.value = value
-                existing.updated_at = datetime.utcnow()
+                existing.updated_at = _utcnow()
             else:
                 session.add(Setting(key=key, value=value))
             session.commit()

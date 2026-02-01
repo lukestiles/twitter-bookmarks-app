@@ -8,6 +8,7 @@ import sys
 import logging
 import threading
 import traceback
+import json
 import time
 from datetime import date, datetime, timedelta
 from flask import Flask, render_template, request, jsonify, session, redirect
@@ -23,6 +24,14 @@ load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret-key-change-in-production")
+
+
+def _int_param(name, default, min_val=0, max_val=10000):
+    """Safely parse an integer query parameter with bounds."""
+    try:
+        return max(min_val, min(max_val, int(request.args.get(name, default))))
+    except (ValueError, TypeError):
+        return default
 
 # Initialize database
 db_path = os.getenv("DATABASE_PATH", "./data/bookmarks.db")
@@ -81,16 +90,131 @@ class SyncLogHandler(logging.Handler):
             sync_state["message"] = msg
 
 
+def _save_pending_batch(batch_id, provider, request_metadata):
+    """Persist batch info so polling can resume after app restart."""
+    data = {
+        "batch_id": batch_id,
+        "provider": provider,
+        "request_metadata": {
+            k: {**v, "date": v["date"].isoformat()}
+            for k, v in request_metadata.items()
+        },
+    }
+    db.set_setting("pending_batch", json.dumps(data))
+
+
+def _load_pending_batch():
+    """Load pending batch info, or None."""
+    raw = db.get_setting("pending_batch")
+    if not raw:
+        return None
+    data = json.loads(raw)
+    for v in data["request_metadata"].values():
+        v["date"] = date.fromisoformat(v["date"])
+    return data
+
+
+def _clear_pending_batch():
+    db.delete_setting("pending_batch")
+
+
+def _process_batch_results(results, request_metadata):
+    """Save parsed batch results to database. Returns daily summary count."""
+    new_summaries = 0
+    for custom_id, parsed in results.items():
+        meta = request_metadata.get(custom_id)
+        if not meta:
+            continue
+        if meta["type"] == "daily":
+            db.save_daily_summary(
+                summary_date=meta["date"],
+                summary=parsed["summary"],
+                tweet_count=meta["tweet_count"],
+                key_themes=parsed["themes"],
+            )
+            new_summaries += 1
+        elif meta["type"] == "folder":
+            db.save_folder_summary(
+                folder=meta["folder"],
+                summary_date=meta["date"],
+                summary=parsed["summary"],
+                tweet_count=meta["tweet_count"],
+                key_topics=parsed["themes"],
+            )
+    return new_summaries
+
+
+def _poll_and_process_batch(batch_summarizer, batch_id, provider, request_metadata):
+    """Poll a batch job until completion, then process results. Returns summary count.
+
+    Raises RuntimeError on cancel or terminal failure (clears pending batch).
+    Raises RuntimeError on timeout (does NOT clear pending batch so it can be resumed).
+    """
+    poll_interval = 30
+    max_wait = 3600
+    elapsed = 0
+
+    if provider == "anthropic":
+        while elapsed < max_wait:
+            with _sync_lock:
+                if sync_state["cancel_requested"]:
+                    _clear_pending_batch()
+                    raise RuntimeError("Cancelled by user")
+            batch_obj = batch_summarizer.anthropic_client.messages.batches.retrieve(batch_id)
+            status_str = batch_obj.processing_status
+            counts = batch_obj.request_counts
+            _update_sync(
+                progress=f"{counts.succeeded}/{counts.succeeded + counts.processing + counts.errored}",
+                message=f"Anthropic batch {status_str}: {counts.succeeded} succeeded, {counts.processing} processing",
+            )
+            if status_str == "ended":
+                _update_sync(status="processing_results", message="Processing Anthropic batch results...")
+                results = batch_summarizer._download_results_anthropic(batch_obj)
+                new_summaries = _process_batch_results(results, request_metadata)
+                _clear_pending_batch()
+                return new_summaries
+            if status_str in ("canceling", "canceled"):
+                _clear_pending_batch()
+                raise RuntimeError(f"Batch {status_str}")
+            time.sleep(poll_interval)
+            elapsed += poll_interval
+        raise RuntimeError(f"Batch timed out after {max_wait}s")
+    else:
+        while elapsed < max_wait:
+            with _sync_lock:
+                if sync_state["cancel_requested"]:
+                    _clear_pending_batch()
+                    raise RuntimeError("Cancelled by user")
+            batch = batch_summarizer.client.batches.retrieve(batch_id)
+            status_str = batch.status
+            completed = batch.request_counts.completed if batch.request_counts else 0
+            total = batch.request_counts.total if batch.request_counts else 0
+            _update_sync(progress=f"{completed}/{total}", message=f"Batch {status_str}: {completed}/{total} completed")
+            if status_str == "completed":
+                _update_sync(status="processing_results", message="Processing batch results...")
+                results = batch_summarizer.download_results(batch)
+                new_summaries = _process_batch_results(results, request_metadata)
+                _clear_pending_batch()
+                return new_summaries
+            if status_str in ("failed", "expired", "cancelled"):
+                _clear_pending_batch()
+                raise RuntimeError(f"Batch {status_str}")
+            time.sleep(poll_interval)
+            elapsed += poll_interval
+        raise RuntimeError(f"Batch timed out after {max_wait}s")
+
+
 def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
     """Background sync runner. Updates sync_state as it progresses."""
     from scraper import TwitterBookmarksScraper
     from sync import scrape_bookmarks
 
-    # Set up log capture
+    # Set up log capture on the "sync" logger tree (scraper, summarizer, sync modules)
     handler = SyncLogHandler()
     handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-    root_logger = logging.getLogger()
-    root_logger.addHandler(handler)
+    sync_logger = logging.getLogger("sync")
+    sync_logger.addHandler(handler)
+    sync_logger.setLevel(logging.INFO)
 
     _update_sync(
         running=True,
@@ -135,9 +259,10 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
 
                 # Collect requests (same logic as sync.generate_summaries_batch)
                 unsummarized_dates = db.get_unsummarized_dates()
+                stale_dates = db.get_stale_summary_dates()
                 today = date.today()
                 recent_dates = [today - timedelta(days=i) for i in range(7)]
-                dates_to_process = sorted(set(unsummarized_dates) | set(recent_dates), reverse=True)
+                dates_to_process = sorted(set(unsummarized_dates) | set(stale_dates) | set(recent_dates), reverse=True)
 
                 request_items = []
                 request_metadata = {}
@@ -194,150 +319,24 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
                     results = batch_summarizer._run_sequential(request_items, progress_callback=progress_cb)
 
                     _update_sync(status="processing_results", message="Processing results...")
-                    for custom_id, parsed in results.items():
-                        meta = request_metadata.get(custom_id)
-                        if not meta:
-                            continue
-                        if meta["type"] == "daily":
-                            db.save_daily_summary(
-                                summary_date=meta["date"],
-                                summary=parsed["summary"],
-                                tweet_count=meta["tweet_count"],
-                                key_themes=parsed["themes"],
-                            )
-                            new_summaries += 1
-                        elif meta["type"] == "folder":
-                            db.save_folder_summary(
-                                folder=meta["folder"],
-                                summary_date=meta["date"],
-                                summary=parsed["summary"],
-                                tweet_count=meta["tweet_count"],
-                                key_topics=parsed["themes"],
-                            )
-
+                    new_summaries = _process_batch_results(results, request_metadata)
                     _update_sync(message=f"Created {new_summaries} summaries")
                 elif summary_provider == "anthropic":
                     # Anthropic batch path
                     _update_sync(message=f"Submitting Anthropic batch with {len(request_items)} requests...")
                     batch_id = batch_summarizer._submit_batch_anthropic(request_items)
-
+                    _save_pending_batch(batch_id, "anthropic", request_metadata)
                     _update_sync(status="polling_batch", message=f"Polling Anthropic batch {batch_id}...")
-                    elapsed = 0
-                    poll_interval = 30
-                    max_wait = 3600
-
-                    while elapsed < max_wait:
-                        with _sync_lock:
-                            if sync_state["cancel_requested"]:
-                                _update_sync(status="error", error="Cancelled by user", message="Cancelled by user")
-                                return
-
-                        batch_obj = batch_summarizer.anthropic_client.messages.batches.retrieve(batch_id)
-                        status = batch_obj.processing_status
-                        counts = batch_obj.request_counts
-                        _update_sync(
-                            progress=f"{counts.succeeded}/{counts.succeeded + counts.processing + counts.errored}",
-                            message=f"Anthropic batch {status}: {counts.succeeded} succeeded, {counts.processing} processing",
-                        )
-
-                        if status == "ended":
-                            break
-                        if status in ("canceling", "canceled"):
-                            _update_sync(status="error", error=f"Batch {status}", message=f"Batch {status}")
-                            return
-
-                        time.sleep(poll_interval)
-                        elapsed += poll_interval
-                    else:
-                        _update_sync(status="error", error=f"Batch timed out after {max_wait}s", message=f"Batch timed out after {max_wait}s")
-                        return
-
-                    _update_sync(status="processing_results", message="Processing Anthropic batch results...")
-                    results = batch_summarizer._download_results_anthropic(batch_obj)
-
-                    for custom_id, parsed in results.items():
-                        meta = request_metadata.get(custom_id)
-                        if not meta:
-                            continue
-                        if meta["type"] == "daily":
-                            db.save_daily_summary(
-                                summary_date=meta["date"],
-                                summary=parsed["summary"],
-                                tweet_count=meta["tweet_count"],
-                                key_themes=parsed["themes"],
-                            )
-                            new_summaries += 1
-                        elif meta["type"] == "folder":
-                            db.save_folder_summary(
-                                folder=meta["folder"],
-                                summary_date=meta["date"],
-                                summary=parsed["summary"],
-                                tweet_count=meta["tweet_count"],
-                                key_topics=parsed["themes"],
-                            )
-
+                    new_summaries = _poll_and_process_batch(batch_summarizer, batch_id, "anthropic", request_metadata)
                     _update_sync(message=f"Created {new_summaries} summaries from Anthropic batch")
                 else:
                     # OpenAI batch path (default)
                     _update_sync(message=f"Submitting batch with {len(request_items)} requests...")
                     batch_requests = batch_summarizer.build_batch_requests(request_items)
                     batch_id = batch_summarizer.submit_batch(batch_requests)
-
-                    # Poll batch
+                    _save_pending_batch(batch_id, "openai", request_metadata)
                     _update_sync(status="polling_batch", message=f"Polling batch {batch_id}...")
-                    elapsed = 0
-                    poll_interval = 30
-                    max_wait = 3600
-
-                    while elapsed < max_wait:
-                        with _sync_lock:
-                            if sync_state["cancel_requested"]:
-                                _update_sync(status="error", error="Cancelled by user", message="Cancelled by user")
-                                return
-
-                        batch = batch_summarizer.client.batches.retrieve(batch_id)
-                        status = batch.status
-                        completed = batch.request_counts.completed if batch.request_counts else 0
-                        total = batch.request_counts.total if batch.request_counts else 0
-                        _update_sync(progress=f"{completed}/{total}", message=f"Batch {status}: {completed}/{total} completed")
-
-                        if status == "completed":
-                            break
-                        if status in ("failed", "expired", "cancelled"):
-                            _update_sync(status="error", error=f"Batch {status}", message=f"Batch {status}")
-                            return
-
-                        time.sleep(poll_interval)
-                        elapsed += poll_interval
-                    else:
-                        _update_sync(status="error", error=f"Batch timed out after {max_wait}s", message=f"Batch timed out after {max_wait}s")
-                        return
-
-                    # Process results
-                    _update_sync(status="processing_results", message="Processing batch results...")
-                    results = batch_summarizer.download_results(batch)
-
-                    for custom_id, parsed in results.items():
-                        meta = request_metadata.get(custom_id)
-                        if not meta:
-                            continue
-                        if meta["type"] == "daily":
-                            db.save_daily_summary(
-                                summary_date=meta["date"],
-                                summary=parsed["summary"],
-                                tweet_count=meta["tweet_count"],
-                                key_themes=parsed["themes"],
-                            )
-                            new_summaries += 1
-                        elif meta["type"] == "folder":
-                            db.save_folder_summary(
-                                folder=meta["folder"],
-                                summary_date=meta["date"],
-                                summary=parsed["summary"],
-                                tweet_count=meta["tweet_count"],
-                                key_topics=parsed["themes"],
-                            )
-
+                    new_summaries = _poll_and_process_batch(batch_summarizer, batch_id, "openai", request_metadata)
                     _update_sync(message=f"Created {new_summaries} summaries from batch")
 
             except Exception as e:
@@ -356,7 +355,54 @@ def _run_sync(do_scrape: bool, do_summarize: bool, headless: bool = True):
 
     finally:
         _update_sync(running=False)
-        root_logger.removeHandler(handler)
+        sync_logger.removeHandler(handler)
+
+
+def _resume_batch(pending):
+    """Resume polling a pending batch job after app restart or wake."""
+    handler = SyncLogHandler()
+    handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+    sync_logger = logging.getLogger("sync")
+    sync_logger.addHandler(handler)
+    sync_logger.setLevel(logging.INFO)
+
+    batch_id = pending["batch_id"]
+    _update_sync(
+        running=True, phase="summarize", status="polling_batch",
+        message=f"Resuming batch {batch_id}...",
+        progress=None, error=None, log=[], result=None, cancel_requested=False,
+    )
+
+    try:
+        provider = pending["provider"]
+        request_metadata = pending["request_metadata"]
+
+        # Use saved provider so the BatchSummarizer creates the correct client
+        # even if the user changed their default provider since the batch was submitted
+        summary_config = db.get_provider_config("summary")
+        summary_config["provider"] = provider
+        batch_summarizer = BatchSummarizer(provider_config=summary_config)
+
+        new_summaries = _poll_and_process_batch(
+            batch_summarizer, batch_id, provider, request_metadata
+        )
+        _update_sync(
+            status="done",
+            message=f"Batch complete: {new_summaries} summaries created",
+            result={"new_tweets": 0, "new_summaries": new_summaries},
+        )
+    except Exception as e:
+        is_timeout = "timed out" in str(e)
+        if not is_timeout:
+            _clear_pending_batch()
+        _update_sync(
+            status="error",
+            error=f"Batch resume failed: {e}\n{traceback.format_exc()}",
+            message=f"Batch resume failed: {e}",
+        )
+    finally:
+        _update_sync(running=False)
+        sync_logger.removeHandler(handler)
 
 
 # ============ Page Routes ============
@@ -378,6 +424,7 @@ def dashboard():
     """Dashboard with stats and sync controls."""
     tweet_count = db.get_tweet_count()
     folders = db.get_folders()
+    summary_count = db.get_daily_summary_count()
     recent_summaries = db.get_daily_summaries(limit=5)
     recent_tweets = db.get_tweets(limit=10)
 
@@ -387,6 +434,7 @@ def dashboard():
     return render_template("dashboard.html",
                            tweet_count=tweet_count,
                            folders=folders,
+                           summary_count=summary_count,
                            recent_summaries=recent_summaries,
                            recent_tweets=recent_tweets,
                            has_session=has_session)
@@ -397,7 +445,7 @@ def tweets():
     """Browse all tweets with filters."""
     folder = request.args.get("folder")
     date_str = request.args.get("date")
-    page = int(request.args.get("page", 1))
+    page = _int_param("page", 1, min_val=1)
     per_page = 20
 
     target_date = None
@@ -457,8 +505,8 @@ def api_tweets():
     """API endpoint for tweets."""
     folder = request.args.get("folder")
     date_str = request.args.get("date")
-    limit = int(request.args.get("limit", 50))
-    offset = int(request.args.get("offset", 0))
+    limit = _int_param("limit", 50, min_val=1, max_val=500)
+    offset = _int_param("offset", 0)
 
     target_date = None
     if date_str:
@@ -482,7 +530,7 @@ def api_tweets():
 def api_search():
     """API endpoint for search."""
     query = request.args.get("q", "")
-    limit = int(request.args.get("limit", 50))
+    limit = _int_param("limit", 50, min_val=1, max_val=500)
 
     if not query:
         return jsonify({"error": "Query required"}), 400
@@ -494,7 +542,7 @@ def api_search():
 @app.route("/api/summaries/daily")
 def api_daily_summaries():
     """API endpoint for daily summaries."""
-    limit = int(request.args.get("limit", 30))
+    limit = _int_param("limit", 30, min_val=1, max_val=500)
     summaries = db.get_daily_summaries(limit=limit)
     return jsonify({"summaries": summaries})
 
@@ -503,7 +551,7 @@ def api_daily_summaries():
 def api_folder_summaries():
     """API endpoint for folder summaries."""
     folder = request.args.get("folder")
-    limit = int(request.args.get("limit", 30))
+    limit = _int_param("limit", 30, min_val=1, max_val=500)
     summaries = db.get_folder_summaries(folder=folder, limit=limit)
     return jsonify({"summaries": summaries})
 
@@ -557,7 +605,8 @@ def api_stats():
         "tweet_count": db.get_tweet_count(),
         "folder_count": len(db.get_folders()),
         "folders": db.get_folders(),
-        "dates_count": len(db.get_dates_with_tweets())
+        "dates_count": len(db.get_dates_with_tweets()),
+        "summary_count": db.get_daily_summary_count(),
     })
 
 
@@ -649,7 +698,24 @@ def api_sync_start():
 
 @app.route("/api/sync/status")
 def api_sync_status():
-    """Return current sync state."""
+    """Return current sync state. Auto-resumes pending batch jobs."""
+    with _sync_lock:
+        is_running = sync_state["running"]
+
+    if not is_running:
+        pending = _load_pending_batch()
+        if pending:
+            should_resume = False
+            with _sync_lock:
+                if not sync_state["running"]:
+                    sync_state["running"] = True
+                    should_resume = True
+            if should_resume:
+                thread = threading.Thread(
+                    target=_resume_batch, args=(pending,), daemon=True
+                )
+                thread.start()
+
     with _sync_lock:
         snapshot = {
             "running": sync_state["running"],
@@ -676,4 +742,5 @@ def api_sync_cancel():
 
 if __name__ == "__main__":
     port = int(os.getenv("FLASK_PORT", "5151"))
-    app.run(debug=True, port=port)
+    is_packaged = getattr(sys, 'frozen', False)
+    app.run(debug=not is_packaged, port=port)

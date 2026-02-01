@@ -48,17 +48,26 @@ class TwitterBookmarksScraper:
             print("No DISPLAY found — forcing headless mode")
             headless = True
 
-        self.browser = playwright.chromium.launch_persistent_context(
-            self.browser_data_dir,
-            headless=headless,
-            viewport={"width": 1280, "height": 900},
-            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                       "AppleWebKit/537.36 (KHTML, like Gecko) "
-                       "Chrome/143.0.0.0 Safari/537.36",
-            args=[
-                "--disable-blink-features=AutomationControlled",
-            ],
-        )
+        try:
+            self.browser = playwright.chromium.launch_persistent_context(
+                self.browser_data_dir,
+                channel="chrome",
+                headless=headless,
+                viewport={"width": 1280, "height": 900},
+                user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/143.0.0.0 Safari/537.36",
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                ],
+            )
+        except Exception as e:
+            if "chrome" in str(e).lower() or "executable" in str(e).lower():
+                raise RuntimeError(
+                    "Error: Google Chrome is not installed. "
+                    "Please install it from https://google.com/chrome"
+                ) from e
+            raise
         self.page = self.browser.pages[0] if self.browser.pages else self.browser.new_page()
 
     def _needs_login(self) -> bool:
