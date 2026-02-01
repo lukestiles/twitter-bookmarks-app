@@ -35,7 +35,7 @@ Technical documentation for the Twitter Bookmarks Manager.
     ▼          ▼          ▼
 ┌────────┐ ┌────────────────┐ ┌────────────┐
 │Database│ │ AI Providers   │ │ Playwright │
-│(SQLite)│ │ OpenAI/Anthropic│ │ (Chromium) │
+│(SQLite)│ │ OpenAI/Anthropic│ │ (sys Chrome) │
 │        │ │ /Ollama        │ │            │
 └────────┘ └────────────────┘ └────────────┘
 ```
@@ -45,7 +45,7 @@ The app has four runtime modes:
 1. **Desktop app** (`electron/main.js`) -- Electron spawns Flask as a child process, loads the UI in a native window
 2. **Web server** (`app.py`) -- Flask serves the UI and API standalone, spawns background threads for sync
 3. **CLI sync** (`sync.py`) -- Standalone script for cron, calls the same modules
-4. **Production build** -- PyInstaller bundles Python + Playwright, electron-builder packages the whole app
+4. **Production build** -- PyInstaller bundles Python + Playwright driver (no browser binaries), electron-builder packages the whole app. Uses system Google Chrome at runtime.
 
 All modes share the same core modules: `database.py`, `scraper.py`, `summarizer.py`.
 
@@ -63,9 +63,9 @@ Electron main.js
 ```
 
 Data paths (managed by Electron's `app.getPath('userData')`):
-- **macOS**: `~/Library/Application Support/TwitterBookmarks/`
-- **Windows**: `%APPDATA%/TwitterBookmarks/`
-- **Linux**: `~/.config/TwitterBookmarks/`
+- **macOS**: `~/Library/Application Support/twitter-bookmarks/`
+- **Windows**: `%APPDATA%/twitter-bookmarks/`
+- **Linux**: `~/.config/twitter-bookmarks/`
 
 ---
 
@@ -99,7 +99,7 @@ Playwright-based Twitter scraper. Provides:
 
 - **`Tweet` dataclass**: Structured tweet representation
 - **`TwitterBookmarksScraper` class**: Login, folder discovery, tweet extraction
-- Uses persistent Chromium context for session reuse
+- Uses system Google Chrome (`channel="chrome"`) with persistent context for session reuse
 - Anti-detection measures (custom user agent, disabled automation flags)
 
 ### `src/summarizer.py` -- AI Layer
@@ -196,6 +196,7 @@ Flask server with:
 - **Deduplication**: `get_all_tweet_ids()` returns a `set` of all known tweet IDs
 - **Needs resummarize**: Compares `updated_at` on the summary with the latest `scraped_at` of tweets on that date
 - **Unsummarized dates**: `SELECT DISTINCT tweet_date FROM tweets WHERE tweet_date NOT IN (SELECT summary_date FROM daily_summaries)`
+- **Stale summary dates**: `get_stale_summary_dates()` finds dates where tweets were scraped after the existing summary's `updated_at`, so they get re-summarized
 - **Chat context**: Last N tweets formatted as `@user: content` strings
 - **Chat history**: Last 20 messages for a session, ordered chronologically
 - **Upsert summaries**: Check by primary key, update existing or insert new
@@ -208,7 +209,7 @@ Flask server with:
 
 ```
 TwitterBookmarksScraper
-├── _setup_browser()      Persistent Chromium context
+├── _setup_browser()      Persistent Chrome context (channel="chrome")
 ├── _needs_login()        Check for login form
 ├── login()               Automated login flow
 ├── get_bookmark_folders() Discover folder URLs
@@ -271,7 +272,7 @@ The `browser_data/` directory stores:
 - Cookies (Twitter session)
 - Local storage
 - Browser cache
-- All Chromium profile data
+- All Chrome profile data
 
 This allows headless operation after the first interactive login.
 
@@ -467,7 +468,7 @@ Tweet objects (in memory)
     ▼
 SQLite database (tweets table)
     │
-    │ Query unsummarized dates
+    │ Query unsummarized + stale dates
     ▼
 Batch of summarization requests
     │
@@ -541,7 +542,7 @@ Response to user
 ### Why Electron?
 
 - Wraps the existing Flask app with zero backend rewrites
-- Playwright's Python scraper keeps its own Chromium -- no need to replicate browser automation in Electron
+- Playwright uses the system-installed Google Chrome (`channel="chrome"`) -- no browser binaries bundled, keeping the app size small (~163 MB vs ~671 MB with Chromium)
 - Templates already use `fetch()` to call REST endpoints -- works identically from an Electron BrowserWindow
 - Native OS integration: proper app icon, system tray, external link handling
 - Data stored in OS-standard app data directory

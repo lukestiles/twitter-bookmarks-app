@@ -1,8 +1,7 @@
-# Test Plan — New Tests to Add
+# Test Plan
 
-This document describes all new tests to write. It provides enough context
-(file paths, function signatures, expected behavior) for a fresh context window
-to implement them without reading the full codebase.
+This document describes the test suite. All tests below have been implemented.
+100 tests total, run with `uv run python -m pytest tests/ -v`.
 
 ---
 
@@ -213,6 +212,6 @@ _clear_pending_batch()
 | `tests/test_param_validation.py` | ~8 | Invalid page/limit/offset/date params |
 | `tests/test_settings_api.py` | ~7 | Settings GET/POST, masking, deletion |
 | `tests/test_batch_resume.py` | ~3 | Timeout preservation, provider override |
-| **Total** | **~50 new tests** | |
+| **Total** | **~50 tests** | |
 
-Combined with existing 48 tests → ~98 total tests.
+Combined with 48 tests in `test_api.py` and `test_dashboard.py` → 100 total tests.

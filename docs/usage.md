@@ -18,10 +18,11 @@ Detailed guide for operating the Twitter Bookmarks Manager.
 
 ### 1. Install Dependencies
 
+**Prerequisites:** Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js 18+, and **Google Chrome** (system-installed).
+
 ```bash
 cd twitter-bookmarks-app
 uv sync
-uv run playwright install chromium
 ```
 
 If not using `uv`:
@@ -30,8 +31,9 @@ If not using `uv`:
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-playwright install chromium
 ```
+
+The scraper uses the system-installed Google Chrome via Playwright's `channel="chrome"`. No separate browser installation is needed.
 
 ### 2. Configure Environment
 
@@ -65,14 +67,14 @@ npm install
 
 ### 4. First Login
 
-The scraper uses Playwright to automate a Chromium browser. On the first scrape, a visible browser window opens automatically for Twitter login (which may include CAPTCHAs or phone verification). After authentication, the window closes and scraping continues headless.
+The scraper uses Playwright to automate Google Chrome. On the first scrape, a visible Chrome window opens automatically for Twitter login (which may include CAPTCHAs or phone verification). After authentication, the window closes and scraping continues headless.
 
 **Option A: Via the desktop app**
 
 1. Run `cd electron && npm start`
 2. Go to the Dashboard
 3. Click "Run Scrape"
-4. Complete login in the Chromium browser window that opens
+4. Complete login in the Chrome browser window that opens
 5. The session saves automatically; scraping continues headless
 
 **Option B: Via CLI**
@@ -81,7 +83,7 @@ The scraper uses Playwright to automate a Chromium browser. On the first scrape,
 uv run sync.py --scrape
 ```
 
-The scraper opens a visible browser for login if needed, then switches to headless for scraping.
+The scraper opens a visible Chrome window for login if needed, then switches to headless for scraping.
 
 After the first successful login, all future runs are fully headless.
 
@@ -97,9 +99,9 @@ cd electron && npm start
 
 Electron spawns the Flask backend on port 5151 automatically and opens a native window. Data is stored in:
 
-- **macOS**: `~/Library/Application Support/TwitterBookmarks/`
-- **Windows**: `%APPDATA%/TwitterBookmarks/`
-- **Linux**: `~/.config/TwitterBookmarks/`
+- **macOS**: `~/Library/Application Support/twitter-bookmarks/`
+- **Windows**: `%APPDATA%/twitter-bookmarks/`
+- **Linux**: `~/.config/twitter-bookmarks/`
 
 External links (e.g., "View on Twitter") open in your system browser.
 
@@ -123,7 +125,7 @@ The home page is the chat interface (see below).
 
 Shows:
 
-- **Stats cards** -- Total bookmarks, folder count, summary count
+- **Stats cards** -- Total bookmarks, folder count, days summarized (X/Y format)
 - **Folder chips** -- Quick links to filter tweets by folder
 - **Recent summaries** -- Latest daily summaries with key themes
 - **Recent tweets** -- Last 10 imported tweets
@@ -168,10 +170,10 @@ Control panel for triggering scrape and summarize jobs.
 | Card | What it does |
 |------|-------------|
 | Scrape Bookmarks | Import new tweets from Twitter |
-| Batch Summarize | Generate AI summaries for unsummarized dates |
+| Batch Summarize | Generate AI summaries for days with new bookmarks |
 | Full Sync | Run scrape then summarize in sequence |
 
-The scraper automatically opens a visible browser window when login is needed, then switches to headless for the actual scraping.
+The scraper automatically opens a visible Chrome window when login is needed, then switches to headless for the actual scraping.
 
 **Status panel** (appears when a job is running):
 
@@ -249,7 +251,7 @@ Add to crontab (`crontab -e`):
 Requirements:
 - A saved browser session in `browser_data/` (from a prior interactive login)
 - `.env` file present in the project root
-- The `playwright` browsers installed (`playwright install chromium`)
+- Google Chrome installed on the system
 
 Monitor with:
 
@@ -377,8 +379,8 @@ Cancellation is best-effort -- the cancel flag is checked between batch poll ite
 **Cause:** No saved browser session, or Twitter blocked the automated login.
 
 **Fix:**
-1. Delete `browser_data/` if it exists (corrupted session)
-2. Run a scrape again -- the scraper automatically opens a visible browser for login when needed
+1. Delete `browser_data/` if it exists (corrupted session). When running via Electron, the path is `~/Library/Application Support/twitter-bookmarks/browser_data/` (macOS).
+2. Run a scrape again -- the scraper automatically opens a visible Chrome window for login when needed
 3. Complete any CAPTCHAs or verification challenges manually
 4. The session saves automatically; scraping continues headless
 
@@ -391,7 +393,7 @@ Cancellation is best-effort -- the cancel flag is checked between batch poll ite
 **Fix:**
 - Check that you have bookmarks on Twitter
 - Check `sync.log` for detailed error messages
-- The scraper opens a visible browser automatically if login is needed
+- The scraper opens a visible Chrome window automatically if login is needed
 
 ### Batch API Slow
 

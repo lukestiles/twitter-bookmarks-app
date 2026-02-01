@@ -17,7 +17,7 @@ saved content. Use uv for dependency management.
 - Python 3.11+
 - Flask (web framework, port 5151)
 - SQLAlchemy (ORM over SQLite)
-- Playwright (browser automation for scraping Twitter)
+- Playwright (browser automation via system Google Chrome, `channel="chrome"`)
 - OpenAI / Anthropic / Ollama (summarization and chat, configurable)
 - Electron (desktop shell, spawns Flask as child process)
 - Tailwind CSS (pre-built local file, no CDN)
@@ -49,8 +49,8 @@ twitter-bookmarks-app/
 │   ├── preload.js      # Context bridge for IPC
 │   └── package.json    # Electron deps + build config
 ├── build/
-│   ├── build-python.sh   # PyInstaller bundle
-│   └── build-electron.sh # Full production build
+│   ├── build-python.sh   # PyInstaller bundle (Python + Playwright driver, no browser binaries)
+│   └── build-electron.sh # Full production build (PyInstaller → Electron → installer)
 ├── data/               # SQLite DB (created at runtime)
 └── browser_data/       # Playwright session (created at first login)
 
@@ -128,6 +128,9 @@ Use SQLAlchemy with SQLite. Define five models:
 - get_dates_with_tweets() -> list[date]: Reverse chronological
 - needs_resummarize(date) -> bool: True if tweets added after last summary update
 - get_unsummarized_dates() -> list[date]: Dates with tweets but no summary
+- get_stale_summary_dates() -> list[date]: Dates where tweets were scraped after the existing summary's updated_at
+- get_daily_summary_count() -> int: Total count of daily summaries (efficient COUNT query)
+- get_dates_with_tweets() -> list[date]: All distinct dates that have tweets
 - save_daily_summary(summary_date, summary, tweet_count, key_themes): Upsert via merge()
 - save_folder_summary(folder, summary_date, summary, tweet_count, key_topics): Upsert
 - get_daily_summaries(limit) -> list[dict]
@@ -151,7 +154,8 @@ folder, url, media_urls, scraped_at. Include to_dict().
 Constructor: browser_data_dir, headless (default False)
 
 _setup_browser(playwright):
-  - Use chromium.launch_persistent_context for session reuse
+  - Use chromium.launch_persistent_context with channel="chrome" to use system Google Chrome
+  - Wrap in try/except to give a clear error if Chrome isn't installed
   - Set viewport 1280x900
   - Set realistic Chrome user agent
   - Add --disable-blink-features=AutomationControlled
@@ -249,6 +253,7 @@ Functions:
 - generate_summaries_batch(db, days_back, poll_interval, max_wait) -> int:
   Three phases: collect requests + metadata, submit + poll batch, process results.
   Custom ID scheme: "daily__YYYY-MM-DD" and "folder__NAME__YYYY-MM-DD"
+  Dates to process = unsummarized dates ∪ stale summary dates ∪ last 7 days
 
 main():
   - Default (no flags): do both scrape and summarize
@@ -300,7 +305,7 @@ Runs in background thread. Steps:
 - GET / → chat.html (home page, chat interface)
 - GET /tweets → tweets.html (paginated, filterable by folder and date)
 - GET /summaries → summaries.html (daily + folder, filterable)
-- GET /dashboard → dashboard.html (stats, folders, recent content, sync controls)
+- GET /dashboard → dashboard.html (stats incl. dates_count, folders, recent content, sync controls)
 
 ### API routes (10 total)
 - GET /api/tweets (folder, date, limit, offset filters)
@@ -326,7 +331,7 @@ Runs in background thread. Steps:
 - {% block content %} and {% block scripts %} extension points
 
 ### dashboard.html
-- 3 stat cards (total bookmarks, folders, summaries count)
+- 3 stat cards (total bookmarks, folders, days summarized as "X / Y")
 - Folder chips (link to /tweets?folder=X)
 - Two-column grid: recent summaries (left) + recent tweets (right)
 - Sync controls: 3 action cards (Scrape, Batch Summarize, Full Sync)
@@ -396,7 +401,7 @@ Build in this order, testing each module before moving on:
 ## Key Behaviors to Get Right
 
 - Tweet deduplication: Stop scrolling after 5 consecutive known IDs
-- Resummarization: Skip dates where no new tweets were added since last summary
+- Resummarization: Re-summarize dates where tweets were scraped after the last summary (get_stale_summary_dates). Skip dates with no changes.
 - Batch custom IDs: "daily__YYYY-MM-DD" and "folder__NAME__YYYY-MM-DD" for mapping results
 - Log capture: SyncLogHandler on root logger captures all module logs for the web UI
 - Session persistence: Playwright persistent context in browser_data/ directory
@@ -414,7 +419,7 @@ Build in this order, testing each module before moving on:
 - An OpenAI API key
 - A Twitter/X account with bookmarks
 - Python 3.11+ and `uv` installed
-- Playwright browsers (`uv run playwright install chromium`)
+- Google Chrome installed (the scraper uses it via Playwright's `channel="chrome"`)
 
 **What the prompt produces:**
 A fully functional app with ~1,500 lines of Python and ~900 lines of HTML/JS. The prompt above contains enough detail for Claude Code to build the complete app with correct module boundaries, API contracts, and UI behavior.

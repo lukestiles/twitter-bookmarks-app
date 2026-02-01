@@ -1,13 +1,17 @@
 # Bug Report — Twitter Bookmarks App
 
-Generated 2026-01-31. Each bug includes the file, line numbers, root cause,
-and a concrete fix description so it can be addressed in a fresh context window.
+Generated 2026-01-31, updated 2026-02-01.
+
+Each bug includes the file, line numbers, root cause, and a concrete fix
+description so it can be addressed in a fresh context window.
+
+**Status key:** FIXED = resolved in codebase, OPEN = still present, N/A = no longer applicable.
 
 ---
 
 ## Critical
 
-### BUG-1: `_resume_batch` clears pending batch on timeout, defeating resume design
+### BUG-1: `_resume_batch` clears pending batch on timeout, defeating resume design — FIXED
 
 **File:** `app.py` lines 379-385
 
@@ -51,7 +55,7 @@ and catch it separately.
 
 ---
 
-### BUG-2: `_resume_batch` creates BatchSummarizer with current config, but batch may belong to a different provider
+### BUG-2: `_resume_batch` creates BatchSummarizer with current config, but batch may belong to a different provider — FIXED
 
 **File:** `app.py` lines 366-369
 
@@ -96,7 +100,7 @@ probably fine — the key didn't change, just the default provider toggle).
 
 ---
 
-### BUG-3: XSS in chat assistant responses
+### BUG-3: XSS in chat assistant responses — OPEN
 
 **File:** `templates/chat.html` line 122
 
@@ -135,7 +139,7 @@ function formatResponse(text) {
 
 ## Moderate
 
-### BUG-4: Dashboard initial summary count is capped at 5
+### BUG-4: Dashboard initial summary count is capped at 5 — FIXED
 
 **File:** `app.py` line 410, `templates/dashboard.html` line 46
 
@@ -173,7 +177,7 @@ This requires adding a `get_daily_summary_count()` method to `Database`
 
 ---
 
-### BUG-5: `/api/stats` loads all summaries into memory just to count them
+### BUG-5: `/api/stats` loads all summaries into memory just to count them — FIXED
 
 **File:** `app.py` line 590
 
@@ -201,7 +205,7 @@ Then change `app.py` line 590 to:
 
 ---
 
-### BUG-6: `page` parameter not validated in `/tweets` route
+### BUG-6: `page` parameter not validated in `/tweets` route — FIXED
 
 **File:** `app.py` line 429
 
@@ -222,7 +226,7 @@ except (ValueError, TypeError):
 
 ---
 
-### BUG-7: `limit` and `offset` API parameters not validated
+### BUG-7: `limit` and `offset` API parameters not validated — FIXED
 
 **File:** `app.py` lines 489-490, 514, 526, 535
 
@@ -243,7 +247,7 @@ Then replace raw `int(request.args.get(...))` calls with `_int_param(...)`.
 
 ---
 
-### BUG-8: Flask process crash not communicated to Electron user
+### BUG-8: Flask process crash not communicated to Electron user — FIXED
 
 **File:** `electron/main.js` lines 93-96
 
@@ -279,7 +283,7 @@ app.on('before-quit', () => {
 
 ---
 
-### BUG-9: `killPython` doesn't kill child process trees on Unix
+### BUG-9: `killPython` doesn't kill child process trees on Unix — FIXED
 
 **File:** `electron/main.js` lines 99-109
 
@@ -322,7 +326,7 @@ pythonProcess = spawn(command, args, {
 
 ---
 
-### BUG-10: `datetime.utcnow()` deprecated since Python 3.12
+### BUG-10: `datetime.utcnow()` deprecated since Python 3.12 — FIXED
 
 **File:** `src/database.py` lines 28, 29, 57, 58, 81, 102, 111, 168, 257, 371
 
@@ -355,7 +359,7 @@ The following lines need updating:
 
 ## Minor
 
-### BUG-11: `search_tweets` doesn't escape LIKE wildcards
+### BUG-11: `search_tweets` doesn't escape LIKE wildcards — FIXED
 
 **File:** `src/database.py` line 231
 
@@ -374,7 +378,7 @@ TweetModel.content.ilike(f"%{escaped}%", escape="\\")
 
 ---
 
-### BUG-12: `formatResponse` in chat produces malformed HTML
+### BUG-12: `formatResponse` in chat produces malformed HTML — OPEN
 
 **File:** `templates/chat.html` lines 137-146
 
@@ -403,7 +407,7 @@ function formatResponse(text) {
 
 ---
 
-### BUG-13: `build-python.sh` Playwright browser path is macOS-only
+### BUG-13: `build-python.sh` Playwright browser path is macOS-only — N/A (browser bundling removed)
 
 **File:** `build/build-python.sh` line 50
 
@@ -427,7 +431,7 @@ esac
 
 ---
 
-### BUG-14: `_run_sync` adds log handler to root logger
+### BUG-14: `_run_sync` adds log handler to root logger — FIXED
 
 **File:** `app.py` lines 207-208
 
@@ -449,7 +453,7 @@ or a child logger. The same fix applies to `_resume_batch` (lines 354-356).
 
 ---
 
-### BUG-15: `sync.py` `logging.basicConfig` runs at import time
+### BUG-15: `sync.py` `logging.basicConfig` runs at import time — OPEN
 
 **File:** `sync.py` lines 33-40
 
@@ -488,7 +492,7 @@ Keep a module-level `logger = logging.getLogger(__name__)` for the functions.
 
 ---
 
-### BUG-16: `build/app.spec` is stale
+### BUG-16: `build/app.spec` is stale — FIXED
 
 **File:** `build/app.spec` lines 6-12
 
@@ -509,7 +513,7 @@ rm build/app.spec
 
 ---
 
-### BUG-17: No `scraped_at` in test seed data
+### BUG-17: No `scraped_at` in test seed data — FIXED
 
 **File:** `tests/conftest.py` lines 40-52
 
@@ -527,22 +531,22 @@ depends on the exact timing of test execution — the scraped_at will always be
 
 ## Summary Table
 
-| ID | Severity | File | One-line Description |
-|----|----------|------|---------------------|
-| 1 | Critical | app.py:379 | `_resume_batch` clears batch on timeout |
-| 2 | Critical | app.py:366 | Resume uses wrong provider client |
-| 3 | Critical | chat.html:122 | XSS — assistant response not escaped |
-| 4 | Moderate | app.py:410 | Dashboard summary count capped at 5 |
-| 5 | Moderate | app.py:590 | Stats loads all summaries to count |
-| 6 | Moderate | app.py:429 | page param not validated |
-| 7 | Moderate | app.py:489 | limit/offset params not validated |
-| 8 | Moderate | main.js:93 | Flask crash not shown to user |
-| 9 | Moderate | main.js:99 | Unix process tree not killed |
-| 10 | Moderate | database.py | `datetime.utcnow()` deprecated |
-| 11 | Minor | database.py:231 | LIKE wildcards not escaped |
-| 12 | Minor | chat.html:137 | formatResponse produces bad HTML |
-| 13 | Minor | build-python.sh:50 | macOS-only browser path |
-| 14 | Minor | app.py:207 | Root logger pollution |
-| 15 | Minor | sync.py:33 | basicConfig runs at import |
-| 16 | Minor | build/app.spec | Stale spec file |
-| 17 | Minor | conftest.py:40 | No scraped_at in test data |
+| ID | Severity | File | One-line Description | Status |
+|----|----------|------|---------------------|--------|
+| 1 | Critical | app.py:379 | `_resume_batch` clears batch on timeout | FIXED |
+| 2 | Critical | app.py:366 | Resume uses wrong provider client | FIXED |
+| 3 | Critical | chat.html:122 | XSS — assistant response not escaped | OPEN |
+| 4 | Moderate | app.py:410 | Dashboard summary count capped at 5 | FIXED |
+| 5 | Moderate | app.py:590 | Stats loads all summaries to count | FIXED |
+| 6 | Moderate | app.py:429 | page param not validated | FIXED |
+| 7 | Moderate | app.py:489 | limit/offset params not validated | FIXED |
+| 8 | Moderate | main.js:93 | Flask crash not shown to user | FIXED |
+| 9 | Moderate | main.js:99 | Unix process tree not killed | FIXED |
+| 10 | Moderate | database.py | `datetime.utcnow()` deprecated | FIXED |
+| 11 | Minor | database.py:231 | LIKE wildcards not escaped | FIXED |
+| 12 | Minor | chat.html:137 | formatResponse produces bad HTML | OPEN |
+| 13 | Minor | build-python.sh:50 | macOS-only browser path | N/A |
+| 14 | Minor | app.py:207 | Root logger pollution | FIXED |
+| 15 | Minor | sync.py:33 | basicConfig runs at import | OPEN |
+| 16 | Minor | build/app.spec | Stale spec file | FIXED |
+| 17 | Minor | conftest.py:40 | No scraped_at in test data | FIXED |
