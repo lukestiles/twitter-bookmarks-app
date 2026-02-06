@@ -20,10 +20,10 @@ Technical documentation for the Twitter Bookmarks Manager.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│                    Web Browser (User)                     │
-│  Dashboard / Tweets / Summaries / Chat / Search / Sync   │
+│              Electron Main Process (main.js)              │
+│  Spawns Flask subprocess, creates BrowserWindow           │
 └──────────────────────────┬──────────────────────────────┘
-                           │ HTTP
+                           │ loads http://localhost:5151/
 ┌──────────────────────────▼──────────────────────────────┐
 │                    Flask App (app.py)                     │
 │                                                          │
@@ -33,19 +33,39 @@ Technical documentation for the Twitter Bookmarks Manager.
 └───┬──────────┬──────────┬───────────────────────────────┘
     │          │          │
     ▼          ▼          ▼
-┌────────┐ ┌────────┐ ┌────────────┐
-│Database│ │ OpenAI │ │ Playwright │
-│(SQLite)│ │  API   │ │ (Chromium) │
-└────────┘ └────────┘ └────────────┘
+┌────────┐ ┌────────────────┐ ┌────────────┐
+│Database│ │ AI Providers   │ │ Playwright │
+│(SQLite)│ │ OpenAI/Anthropic│ │ (sys Chrome) │
+│        │ │ /Ollama        │ │            │
+└────────┘ └────────────────┘ └────────────┘
 ```
 
-The app has three runtime modes:
+The app has four runtime modes:
 
-1. **Web server** (`app.py`) -- Flask serves the UI and API, spawns background threads for sync
-2. **CLI sync** (`sync.py`) -- Standalone script for cron, calls the same modules
-3. **Interactive login** -- One-time Playwright session to authenticate with Twitter
+1. **Desktop app** (`electron/main.js`) -- Electron spawns Flask as a child process, loads the UI in a native window
+2. **Web server** (`app.py`) -- Flask serves the UI and API standalone, spawns background threads for sync
+3. **CLI sync** (`sync.py`) -- Standalone script for cron, calls the same modules
+4. **Production build** -- PyInstaller bundles Python + Playwright driver (no browser binaries), electron-builder packages the whole app. Uses system Google Chrome at runtime.
 
-All three share the same core modules: `database.py`, `scraper.py`, `summarizer.py`.
+All modes share the same core modules: `database.py`, `scraper.py`, `summarizer.py`.
+
+### Electron Architecture
+
+```
+Electron main.js
+  ├── spawns Python subprocess (Flask on :5151)
+  │     └── env: DATABASE_PATH, BROWSER_DATA_DIR → app.getPath('userData')
+  ├── waits for Flask via TCP polling
+  ├── creates BrowserWindow → loads http://localhost:5151/
+  │     └── existing Jinja2 templates + fetch() → /api/* (unchanged)
+  ├── external links → shell.openExternal() (system browser)
+  └── on quit → kills Python subprocess
+```
+
+Data paths (managed by Electron's `app.getPath('userData')`):
+- **macOS**: `~/Library/Application Support/twitter-bookmarks/`
+- **Windows**: `%APPDATA%/twitter-bookmarks/`
+- **Linux**: `~/.config/twitter-bookmarks/`
 
 ---
 
@@ -68,9 +88,9 @@ sync.py ─────► database.py
 
 SQLAlchemy ORM over SQLite. Provides:
 
-- **Models**: `TweetModel`, `DailySummary`, `FolderSummary`
+- **Models**: `TweetModel`, `DailySummary`, `FolderSummary`, `Setting`, `ChatMessage`
 - **`Database` class**: All queries and mutations
-- Auto-creates tables on initialization
+- Auto-creates only missing tables on initialization (inspects existing schema)
 - Thread-safe (SQLAlchemy sessions)
 
 ### `src/scraper.py` -- Browser Automation
@@ -79,16 +99,16 @@ Playwright-based Twitter scraper. Provides:
 
 - **`Tweet` dataclass**: Structured tweet representation
 - **`TwitterBookmarksScraper` class**: Login, folder discovery, tweet extraction
-- Uses persistent Chromium context for session reuse
+- Uses system Google Chrome (`channel="chrome"`) with persistent context for session reuse
 - Anti-detection measures (custom user agent, disabled automation flags)
 
 ### `src/summarizer.py` -- AI Layer
 
-OpenAI API integration. Provides:
+Multi-provider AI integration (OpenAI, Anthropic, Ollama). Provides:
 
 - **`TweetSummarizer`**: Synchronous per-request summarization
-- **`BatchSummarizer`**: OpenAI Batch API for bulk summarization at 50% cost
-- **`ChatAssistant`**: Conversational interface with tweet/summary context
+- **`BatchSummarizer`**: Batch API for bulk summarization (OpenAI/Anthropic) or sequential fallback (Ollama)
+- **`ChatAssistant`**: Conversational interface with tweet/summary context; persists messages to database
 
 ### `sync.py` -- Orchestrator
 
@@ -153,13 +173,33 @@ Flask server with:
 | `created_at` | DateTime | | First creation time |
 | `updated_at` | DateTime | | Last update time |
 
+### `chat_messages`
+
+| Column | Type | Constraints | Purpose |
+|--------|------|-------------|---------|
+| `id` | String(50) | PK | UUID |
+| `session_id` | String(100) | Indexed | Groups messages by conversation |
+| `role` | String(20) | | "user", "assistant", or "system" |
+| `content` | Text | | Message content |
+| `created_at` | DateTime | | Message timestamp |
+
+### `settings`
+
+| Column | Type | Constraints | Purpose |
+|--------|------|-------------|---------|
+| `key` | String(100) | PK | Setting name (e.g., `chat_provider`) |
+| `value` | Text | | Setting value |
+| `updated_at` | DateTime | | Last modification time |
+
 ### Key Queries
 
 - **Deduplication**: `get_all_tweet_ids()` returns a `set` of all known tweet IDs
-- **Needs resummarize**: Compares `updated_at` on the summary with the latest `created_at` of tweets on that date
+- **Needs resummarize**: Compares `updated_at` on the summary with the latest `scraped_at` of tweets on that date
 - **Unsummarized dates**: `SELECT DISTINCT tweet_date FROM tweets WHERE tweet_date NOT IN (SELECT summary_date FROM daily_summaries)`
+- **Stale summary dates**: `get_stale_summary_dates()` finds dates where tweets were scraped after the existing summary's `updated_at`, so they get re-summarized
 - **Chat context**: Last N tweets formatted as `@user: content` strings
-- **Upsert summaries**: `merge()` on the primary key to update existing or insert new
+- **Chat history**: Last 20 messages for a session, ordered chronologically
+- **Upsert summaries**: Check by primary key, update existing or insert new
 
 ---
 
@@ -169,13 +209,16 @@ Flask server with:
 
 ```
 TwitterBookmarksScraper
-├── _setup_browser()      Persistent Chromium context
+├── _setup_browser()      Persistent Chrome context (channel="chrome")
 ├── _needs_login()        Check for login form
 ├── login()               Automated login flow
 ├── get_bookmark_folders() Discover folder URLs
 ├── scrape_bookmarks()    Scroll + extract single folder
 ├── scrape_all_folders()  Iterate all folders
-└── run()                 Full pipeline entry point
+└── run()                 Full pipeline:
+      1. Check if login needed (headless probe)
+      2. If needed: open visible browser → login → close
+      3. Open headless browser → scrape all folders → close
 ```
 
 ### Login Flow
@@ -229,7 +272,7 @@ The `browser_data/` directory stores:
 - Cookies (Twitter session)
 - Local storage
 - Browser cache
-- All Chromium profile data
+- All Chrome profile data
 
 This allows headless operation after the first interactive login.
 
@@ -306,10 +349,13 @@ Phase 3: Process Results
 
 ### Chat (`ChatAssistant`)
 
-- Model: `gpt-4.1-mini` (more capable than nano for conversation)
+- Configurable provider: OpenAI (`gpt-4.1-mini`), Anthropic (`claude-sonnet-4`), or Ollama (`llama3`)
 - Max tokens: 2000 per response
 - Context: 50 recent tweets + 5 recent daily summaries
-- History: Last 20 messages per session
+- History: Last 20 messages per session, persisted to `chat_messages` table
+- On init: loads existing history from database
+- On chat: saves user and assistant messages to database
+- On reset: deletes session from database and clears in-memory list
 - System prompt instructs the assistant to help with querying, analysis, brainstorming, and pattern finding
 
 ---
@@ -320,24 +366,25 @@ Phase 3: Process Results
 
 All templates extend `base.html` which provides:
 
-- Tailwind CSS (CDN)
+- Tailwind CSS (pre-built local file `static/tailwind.min.css`, no CDN dependency)
 - Navigation bar with active state highlighting
+- Settings modal (slide-out panel for provider configuration)
 - Content container (`max-w-7xl`)
 - Footer
 - `{% block content %}` and `{% block scripts %}` extension points
 
 Frontend is vanilla JavaScript with `fetch()` calls to the API. No build step.
 
+The Tailwind CSS is rebuilt with: `npx tailwindcss -i tailwind-input.css -o static/tailwind.min.css --minify`
+
 ### Page Routes
 
 | Route | Function | Template | Data Passed |
 |-------|----------|----------|-------------|
-| `GET /` | `index()` | `index.html` | tweet_count, folders, recent_summaries, recent_tweets |
+| `GET /` | `index()` | `chat.html` | (none -- JS-driven) |
+| `GET /dashboard` | `dashboard()` | `dashboard.html` | tweet_count, folders, recent_summaries, recent_tweets, has_session |
 | `GET /tweets` | `tweets()` | `tweets.html` | tweets, folders, dates, filters, page |
 | `GET /summaries` | `summaries()` | `summaries.html` | daily_summaries, folder_summaries, folders, filter |
-| `GET /chat` | `chat_page()` | `chat.html` | (none -- JS-driven) |
-| `GET /search` | `search()` | `search.html` | query, results |
-| `GET /sync` | `sync_page()` | `sync.html` | (none -- JS-driven) |
 
 ### API Routes
 
@@ -421,7 +468,7 @@ Tweet objects (in memory)
     ▼
 SQLite database (tweets table)
     │
-    │ Query unsummarized dates
+    │ Query unsummarized + stale dates
     ▼
 Batch of summarization requests
     │
@@ -486,11 +533,20 @@ Response to user
 
 ### Why Vanilla JS + Tailwind?
 
-- No build step required
+- Minimal build step (one-time `npx tailwindcss` to generate CSS)
 - Consistent with the app's self-hosted, low-dependency philosophy
-- Tailwind via CDN for rapid styling
+- Pre-built Tailwind CSS for offline support (no CDN required)
 - `fetch()` API is sufficient for all interactions
 - No state management library needed (simple polling + DOM updates)
+
+### Why Electron?
+
+- Wraps the existing Flask app with zero backend rewrites
+- Playwright uses the system-installed Google Chrome (`channel="chrome"`) -- no browser binaries bundled, keeping the app size small (~163 MB vs ~671 MB with Chromium)
+- Templates already use `fetch()` to call REST endpoints -- works identically from an Electron BrowserWindow
+- Native OS integration: proper app icon, system tray, external link handling
+- Data stored in OS-standard app data directory
+- Production packaging via PyInstaller + electron-builder
 
 ### Why Background Thread (not Celery/Redis)?
 

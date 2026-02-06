@@ -135,14 +135,15 @@ function escapeHtml(text) {
 }
 
 function formatResponse(text) {
-    // Convert markdown-like formatting to HTML
-    return text
-        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.*?)\*/g, '<em>$1</em>')
-        .replace(/\n\n/g, '</p><p>')
-        .replace(/\n/g, '<br>')
-        .replace(/^(.*)$/gm, '<p>$1</p>')
-        .replace(/<p><\/p>/g, '');
+    // Escape HTML first to prevent XSS, then apply markdown-like formatting
+    let safe = escapeHtml(text);
+    safe = safe.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    safe = safe.replace(/\*(.*?)\*/g, '<em>$1</em>');
+    // Split into paragraphs on double newlines
+    let paragraphs = safe.split('\n\n');
+    return paragraphs
+        .map(p => '<p>' + p.replace(/\n/g, '<br>') + '</p>')
+        .join('');
 }
 
 function setLoading(loading) {

@@ -17,7 +17,6 @@ import argparse
 import logging
 from datetime import date, timedelta
 from dotenv import load_dotenv
-from openai import APIStatusError
 
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
@@ -26,16 +25,7 @@ from database import Database
 from scraper import TwitterBookmarksScraper
 from summarizer import TweetSummarizer, BatchSummarizer
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler('sync.log')
-    ]
-)
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("sync")
 
 
 def scrape_bookmarks(db: Database, headless: bool = False) -> int:
@@ -78,19 +68,21 @@ def generate_summaries(db: Database, days_back: int = 7) -> int:
     """Generate summaries for dates that don't have them."""
     logger.info("Starting summary generation...")
 
-    summarizer = TweetSummarizer()
+    config = db.get_provider_config("summary")
+    summarizer = TweetSummarizer(provider_config=config)
     summaries_created = 0
     consecutive_failures = 0
     max_consecutive_failures = 3
 
     # Get dates that need summaries
     unsummarized_dates = db.get_unsummarized_dates()
+    stale_dates = db.get_stale_summary_dates()
 
     # Also check recent dates that might have new tweets
     today = date.today()
     recent_dates = [today - timedelta(days=i) for i in range(days_back)]
 
-    dates_to_process = set(unsummarized_dates) | set(recent_dates)
+    dates_to_process = set(unsummarized_dates) | set(stale_dates) | set(recent_dates)
     dates_to_process = sorted(dates_to_process, reverse=True)
 
     logger.info(f"Processing {len(dates_to_process)} dates for summaries")
@@ -135,13 +127,11 @@ def generate_summaries(db: Database, days_back: int = 7) -> int:
                         key_topics=folder_result["themes"]
                     )
 
-        except APIStatusError as e:
-            consecutive_failures += 1
-            logger.error(f"Failed to summarize {target_date}: {e}")
-            if e.status_code == 429 and consecutive_failures >= max_consecutive_failures:
-                logger.error(f"Aborting: {consecutive_failures} consecutive quota errors — check billing at https://platform.openai.com/settings/organization/billing")
-                break
         except Exception as e:
+            status_code = getattr(e, 'status_code', None)
+            if status_code == 429 and consecutive_failures >= max_consecutive_failures:
+                logger.error(f"Aborting: {consecutive_failures} consecutive rate limit errors")
+                break
             consecutive_failures += 1
             logger.error(f"Failed to summarize {target_date}: {e}")
             if consecutive_failures >= max_consecutive_failures:
@@ -154,16 +144,18 @@ def generate_summaries(db: Database, days_back: int = 7) -> int:
 
 def generate_summaries_batch(db: Database, days_back: int = 7,
                              poll_interval: int = 30, max_wait: int = 3600) -> int:
-    """Generate summaries using the OpenAI Batch API (50% cheaper)."""
+    """Generate summaries using batch API (OpenAI/Anthropic) or sequential fallback (Ollama)."""
     logger.info("Starting batch summary generation...")
 
-    batch_summarizer = BatchSummarizer()
+    config = db.get_provider_config("summary")
+    batch_summarizer = BatchSummarizer(provider_config=config)
 
     # --- Phase 1: Collect ---
     unsummarized_dates = db.get_unsummarized_dates()
+    stale_dates = db.get_stale_summary_dates()
     today = date.today()
     recent_dates = [today - timedelta(days=i) for i in range(days_back)]
-    dates_to_process = sorted(set(unsummarized_dates) | set(recent_dates), reverse=True)
+    dates_to_process = sorted(set(unsummarized_dates) | set(stale_dates) | set(recent_dates), reverse=True)
 
     request_items = []
     request_metadata = {}  # custom_id -> {type, date, folder, tweet_count}
@@ -219,13 +211,12 @@ def generate_summaries_batch(db: Database, days_back: int = 7,
 
     logger.info(f"Collected {len(request_items)} batch requests")
 
-    # --- Phase 2: Submit & Poll ---
-    batch_requests = batch_summarizer.build_batch_requests(request_items)
-    batch_id = batch_summarizer.submit_batch(batch_requests)
-    batch = batch_summarizer.poll_batch(batch_id, poll_interval=poll_interval, max_wait=max_wait)
+    # --- Phase 2: Submit, Poll, Download via unified method ---
+    results = batch_summarizer.run_batch(
+        request_items, poll_interval=poll_interval, max_wait=max_wait
+    )
 
     # --- Phase 3: Process results ---
-    results = batch_summarizer.download_results(batch)
     summaries_created = 0
 
     for custom_id, parsed in results.items():
@@ -269,8 +260,21 @@ def main():
     # Load environment
     load_dotenv()
 
-    # Initialize database
+    # Configure logging (only when run as CLI script, not when imported)
     db_path = os.getenv("DATABASE_PATH", "./data/bookmarks.db")
+    log_dir = os.path.dirname(os.path.dirname(os.path.abspath(db_path))) if os.path.dirname(db_path) else "."
+    log_path = os.path.join(log_dir, "sync.log")
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(levelname)s - %(message)s',
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(log_path)
+        ]
+    )
+
+    # Initialize database
     db = Database(db_path)
 
     logger.info("=" * 50)
@@ -298,9 +302,9 @@ def main():
                         max_wait=args.max_wait,
                     )
                 except Exception as e:
-                    logger.error(f"Batch summarization failed: {e}")
-                    logger.info("Falling back to synchronous summarization...")
+                    logger.warning(f"Batch summarization failed ({type(e).__name__}: {e}); falling back to synchronous summarization")
                     new_summaries = generate_summaries(db, days_back=args.days)
+                    logger.info(f"Synchronous fallback completed: {new_summaries} summaries")
             logger.info(f"Summarization complete: {new_summaries} summaries")
 
         logger.info("Sync completed successfully!")

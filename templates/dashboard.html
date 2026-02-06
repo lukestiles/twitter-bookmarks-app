@@ -1,0 +1,422 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard - Twitter Bookmarks{% endblock %}
+
+{% block content %}
+<div class="space-y-8">
+    <!-- Stats Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div class="bg-white rounded-lg shadow p-6">
+            <div class="flex items-center">
+                <div class="p-3 rounded-full bg-blue-100 text-twitter">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/>
+                    </svg>
+                </div>
+                <div class="ml-4">
+                    <p class="text-sm font-medium text-gray-500">Total Bookmarks</p>
+                    <p id="stat-bookmarks" class="text-2xl font-semibold text-gray-900">{{ tweet_count }}</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-lg shadow p-6">
+            <div class="flex items-center">
+                <div class="p-3 rounded-full bg-green-100 text-green-600">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
+                    </svg>
+                </div>
+                <div class="ml-4">
+                    <p class="text-sm font-medium text-gray-500">Folders</p>
+                    <p id="stat-folders" class="text-2xl font-semibold text-gray-900">{{ folders|length }}</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-lg shadow p-6">
+            <div class="flex items-center">
+                <div class="p-3 rounded-full bg-purple-100 text-purple-600">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                    </svg>
+                </div>
+                <div class="ml-4">
+                    <p class="text-sm font-medium text-gray-500">Days Summarized</p>
+                    <p id="stat-summaries" class="text-2xl font-semibold text-gray-900">{{ summary_count }} / {{ dates_count }}</p>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Folders -->
+    {% if folders %}
+    <div class="bg-white rounded-lg shadow p-6">
+        <h2 class="text-lg font-semibold text-gray-900 mb-4">Bookmark Folders</h2>
+        <div class="flex flex-wrap gap-2">
+            {% for folder in folders %}
+            <a href="/tweets?folder={{ folder }}"
+               class="inline-flex items-center px-4 py-2 rounded-full text-sm font-medium bg-gray-100 text-gray-700 hover:bg-twitter hover:text-white transition-colors">
+                {{ folder }}
+            </a>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Recent Content -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <!-- Recent Summaries -->
+        <div class="bg-white rounded-lg shadow p-6">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-lg font-semibold text-gray-900">Recent Summaries</h2>
+                <a href="/summaries" class="text-twitter text-sm hover:underline">View all →</a>
+            </div>
+            <div class="space-y-4">
+                {% for summary in recent_summaries %}
+                <div class="border-l-4 border-twitter pl-4">
+                    <p class="text-sm text-gray-500">{{ summary.summary_date }}</p>
+                    <p class="text-gray-700 line-clamp-2">{{ summary.summary[:200] }}...</p>
+                    {% if summary.key_themes %}
+                    <div class="flex flex-wrap gap-1 mt-2">
+                        {% for theme in summary.key_themes[:3] %}
+                        <span class="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">{{ theme }}</span>
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+                </div>
+                {% else %}
+                <p class="text-gray-500">No summaries yet. Run sync to generate summaries.</p>
+                {% endfor %}
+            </div>
+        </div>
+
+        <!-- Recent Tweets -->
+        <div class="bg-white rounded-lg shadow p-6">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-lg font-semibold text-gray-900">Recent Bookmarks</h2>
+                <a href="/tweets" class="text-twitter text-sm hover:underline">View all →</a>
+            </div>
+            <div class="space-y-4">
+                {% for tweet in recent_tweets %}
+                <div class="tweet-card border rounded-lg p-4">
+                    <div class="flex items-start space-x-3">
+                        <div class="flex-1">
+                            <div class="flex items-center space-x-2">
+                                <span class="font-semibold text-gray-900">{{ tweet.author_display_name }}</span>
+                                <span class="text-gray-500 text-sm">@{{ tweet.author_username }}</span>
+                            </div>
+                            <p class="text-gray-700 mt-1">{{ tweet.content[:150] }}{% if tweet.content|length > 150 %}...{% endif %}</p>
+                            <div class="flex items-center space-x-4 mt-2">
+                                <span class="text-xs text-gray-400">{{ tweet.folder }}</span>
+                                <a href="{{ tweet.url }}" target="_blank" class="text-xs text-twitter hover:underline">View on Twitter →</a>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                {% else %}
+                <p class="text-gray-500">No bookmarks yet. Run sync to import your bookmarks.</p>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <!-- Sync Controls -->
+    <div class="bg-white rounded-lg shadow p-6">
+        <div class="mb-6">
+            <h2 class="text-lg font-semibold text-gray-900">Sync & Import</h2>
+            <p class="text-gray-500 text-sm mt-1">Scrape new bookmarks and generate AI summaries</p>
+        </div>
+
+        <!-- Action Cards -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+            <!-- Scrape Bookmarks -->
+            <div class="border rounded-lg p-5">
+                <div class="flex items-center mb-3">
+                    <div class="w-10 h-10 rounded-lg bg-blue-100 flex items-center justify-center mr-3">
+                        <svg class="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+                        </svg>
+                    </div>
+                    <h3 class="text-base font-semibold text-gray-900">Scrape Bookmarks</h3>
+                </div>
+                <p class="text-sm text-gray-500 mb-4">Import new bookmarks from Twitter using browser automation.</p>
+                <button onclick="startSync('scrape')" id="btn-scrape"
+                        class="w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium">
+                    Run Scrape
+                </button>
+            </div>
+
+            <!-- Batch Summarize -->
+            <div class="border rounded-lg p-5">
+                <div class="flex items-center mb-3">
+                    <div class="w-10 h-10 rounded-lg bg-purple-100 flex items-center justify-center mr-3">
+                        <svg class="w-6 h-6 text-purple-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/>
+                        </svg>
+                    </div>
+                    <h3 class="text-base font-semibold text-gray-900">Batch Summarize</h3>
+                </div>
+                <p class="text-sm text-gray-500 mb-4">Generate AI daily summaries for days with new bookmarks.</p>
+                <button onclick="startSync('summarize')" id="btn-summarize"
+                        class="w-full px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium">
+                    Run Summarize
+                </button>
+            </div>
+
+            <!-- Full Sync -->
+            <div class="border rounded-lg p-5">
+                <div class="flex items-center mb-3">
+                    <div class="w-10 h-10 rounded-lg bg-green-100 flex items-center justify-center mr-3">
+                        <svg class="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                        </svg>
+                    </div>
+                    <h3 class="text-base font-semibold text-gray-900">Full Sync</h3>
+                </div>
+                <p class="text-sm text-gray-500 mb-4">Scrape new bookmarks then generate summaries in one go.</p>
+                <button onclick="startSync('full')" id="btn-full"
+                        class="w-full px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium">
+                    Run Full Sync
+                </button>
+            </div>
+        </div>
+
+        <!-- Status Panel -->
+        <div id="status-panel" class="hidden border rounded-lg mb-6">
+            <div class="border-b px-6 py-4 flex items-center justify-between">
+                <div class="flex items-center space-x-3">
+                    <h3 class="text-base font-semibold text-gray-900">Status</h3>
+                    <span id="status-pill" class="px-2.5 py-0.5 rounded-full text-xs font-medium"></span>
+                </div>
+                <button onclick="cancelSync()" id="btn-cancel"
+                        class="hidden text-sm text-red-600 hover:text-red-800 font-medium">
+                    Cancel
+                </button>
+            </div>
+            <div class="px-6 py-4">
+                <!-- Progress -->
+                <div id="progress-row" class="hidden mb-3">
+                    <div class="flex items-center justify-between text-sm mb-1">
+                        <span class="text-gray-500">Progress</span>
+                        <span id="progress-text" class="font-mono text-gray-700"></span>
+                    </div>
+                    <div class="w-full bg-gray-200 rounded-full h-2">
+                        <div id="progress-bar" class="bg-twitter rounded-full h-2 transition-all duration-500" style="width: 0%"></div>
+                    </div>
+                </div>
+
+                <!-- Message -->
+                <p id="status-message" class="text-sm text-gray-700 mb-4"></p>
+
+                <!-- Log viewer -->
+                <div id="log-container" class="bg-gray-900 rounded-lg p-4 max-h-64 overflow-y-auto">
+                    <pre id="log-output" class="text-xs text-green-400 font-mono whitespace-pre-wrap"></pre>
+                </div>
+            </div>
+        </div>
+
+        <!-- Result Panel -->
+        <div id="result-panel" class="hidden border rounded-lg">
+            <div class="px-6 py-4 border-b">
+                <h3 class="text-base font-semibold text-gray-900">Results</h3>
+            </div>
+            <div class="px-6 py-4">
+                <div class="grid grid-cols-2 gap-4 mb-4">
+                    <div class="bg-blue-50 rounded-lg p-4 text-center">
+                        <p class="text-2xl font-bold text-blue-700" id="result-tweets">0</p>
+                        <p class="text-sm text-blue-600">New Tweets Scraped</p>
+                    </div>
+                    <div class="bg-purple-50 rounded-lg p-4 text-center">
+                        <p class="text-2xl font-bold text-purple-700" id="result-summaries">0</p>
+                        <p class="text-sm text-purple-600">Summaries Created</p>
+                    </div>
+                </div>
+                <div class="flex space-x-3">
+                    <a href="/tweets" class="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50">View Tweets</a>
+                    <a href="/summaries" class="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50">View Summaries</a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const actionButtons = ['btn-scrape', 'btn-summarize', 'btn-full'];
+let polling = false;
+
+async function refreshStats() {
+    try {
+        const res = await fetch('/api/stats');
+        const stats = await res.json();
+        document.getElementById('stat-bookmarks').textContent = stats.tweet_count;
+        document.getElementById('stat-folders').textContent = stats.folder_count;
+        if (stats.summary_count !== undefined && stats.dates_count !== undefined) {
+            document.getElementById('stat-summaries').textContent = stats.summary_count + ' / ' + stats.dates_count;
+        }
+    } catch (e) {}
+}
+
+function setButtonsDisabled(disabled) {
+    actionButtons.forEach(id => {
+        document.getElementById(id).disabled = disabled;
+    });
+}
+
+function updateStatusPill(status) {
+    const pill = document.getElementById('status-pill');
+    const colors = {
+        scraping: 'bg-blue-100 text-blue-800',
+        submitting_batch: 'bg-yellow-100 text-yellow-800',
+        polling_batch: 'bg-yellow-100 text-yellow-800',
+        summarizing: 'bg-purple-100 text-purple-800',
+        processing_results: 'bg-purple-100 text-purple-800',
+        done: 'bg-green-100 text-green-800',
+        error: 'bg-red-100 text-red-800',
+    };
+    const labels = {
+        idle: 'Starting',
+        scraping: 'Scraping',
+        submitting_batch: 'Submitting',
+        polling_batch: 'Polling',
+        summarizing: 'Summarizing',
+        processing_results: 'Processing',
+        done: 'Done',
+        error: 'Error',
+    };
+    pill.className = 'px-2.5 py-0.5 rounded-full text-xs font-medium ' + (colors[status] || 'bg-gray-100 text-gray-800');
+    pill.textContent = labels[status] || status;
+}
+
+function updateProgress(progress) {
+    const row = document.getElementById('progress-row');
+    if (!progress) {
+        row.classList.add('hidden');
+        return;
+    }
+    row.classList.remove('hidden');
+    document.getElementById('progress-text').textContent = progress;
+
+    const parts = progress.split('/');
+    if (parts.length === 2) {
+        const pct = Math.round((parseInt(parts[0]) / parseInt(parts[1])) * 100);
+        document.getElementById('progress-bar').style.width = pct + '%';
+    }
+}
+
+async function startSync(action) {
+    const payload = { headless: true };
+    if (action === 'scrape') {
+        payload.scrape = true;
+    } else if (action === 'summarize') {
+        payload.summarize = true;
+    } else {
+        payload.scrape = true;
+        payload.summarize = true;
+    }
+
+    try {
+        const res = await fetch('/api/sync/start', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload),
+        });
+
+        if (res.status === 409) {
+            alert('A sync job is already running.');
+            return;
+        }
+
+        if (!res.ok) {
+            const data = await res.json();
+            alert('Error: ' + (data.error || 'Unknown error'));
+            return;
+        }
+
+        // Show status panel, hide result panel
+        document.getElementById('status-panel').classList.remove('hidden');
+        document.getElementById('result-panel').classList.add('hidden');
+        document.getElementById('log-output').textContent = '';
+        setButtonsDisabled(true);
+
+        if (!polling) {
+            pollStatus();
+        }
+    } catch (err) {
+        alert('Failed to start sync: ' + err.message);
+    }
+}
+
+async function pollStatus() {
+    polling = true;
+    try {
+        const res = await fetch('/api/sync/status');
+        const data = await res.json();
+
+        // Always show panel if not idle
+        if (data.status !== 'idle') {
+            document.getElementById('status-panel').classList.remove('hidden');
+        }
+
+        updateStatusPill(data.status);
+        updateProgress(data.progress);
+        document.getElementById('status-message').textContent = data.message || '';
+
+        // Log
+        if (data.log && data.log.length > 0) {
+            document.getElementById('log-output').textContent = data.log.join('\n');
+            const logContainer = document.getElementById('log-container');
+            logContainer.scrollTop = logContainer.scrollHeight;
+        }
+
+        // Cancel button
+        document.getElementById('btn-cancel').classList.toggle('hidden', !data.running);
+
+        // Buttons disabled while running
+        setButtonsDisabled(data.running);
+
+        if (data.status === 'done' && data.result) {
+            const panel = document.getElementById('result-panel');
+            panel.classList.remove('hidden');
+            document.getElementById('result-tweets').textContent = data.result.new_tweets || 0;
+            document.getElementById('result-summaries').textContent = data.result.new_summaries || 0;
+        }
+
+        // Refresh stats while running or when just finished
+        if (data.running || data.status === 'done') {
+            refreshStats();
+        }
+
+        if (data.running) {
+            setTimeout(pollStatus, 2000);
+        } else {
+            polling = false;
+        }
+    } catch (err) {
+        console.error('Poll error:', err);
+        polling = false;
+    }
+}
+
+async function cancelSync() {
+    try {
+        await fetch('/api/sync/cancel', {method: 'POST'});
+    } catch (err) {
+        console.error('Cancel error:', err);
+    }
+}
+
+// Resume polling when page becomes visible (wake from sleep, tab switch)
+document.addEventListener('visibilitychange', function() {
+    if (!document.hidden && !polling) {
+        pollStatus();
+    }
+});
+
+// On page load, check for in-progress job
+pollStatus();
+</script>
+{% endblock %}
